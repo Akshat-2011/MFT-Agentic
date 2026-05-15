@@ -1,0 +1,82 @@
+description: Strategy Designer Agent Evaluations
+
+prompts:
+  - file://../prompts/strategy_designer.txt
+  - file://../prompts/strategy_designer_cot.txt
+  - file://../prompts/strategy_designer_fewshot.txt
+
+tests:
+  - description: Valid momentum hypothesis
+    vars:
+      hypothesis: |
+        {"title": "EURUSD London Momentum", "rationale": "EURUSD shows momentum during London open", "supporting_evidence": ["London session volatility spike"], "currency_pairs": ["EURUSD=X"], "signal_horizon": "hours", "confidence": 0.8}
+      notes: ""
+      critique_history: "[]"
+      attempt: "0"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.name && data.pair && data.entry_condition && data.exit_condition && data.stop_loss;
+      - type: llm-rubric
+        value: The entry_condition uses pandas vectorized operations and references OHLCV columns
+
+  - description: Mean-reversion hypothesis
+    vars:
+      hypothesis: |
+        {"title": "GBPUSD RSI Reversion", "rationale": "GBPUSD reverses when RSI exceeds 70", "supporting_evidence": ["RSI extreme readings predict reversals"], "currency_pairs": ["GBPUSD=X"], "signal_horizon": "hours", "confidence": 0.7}
+      notes: ""
+      critique_history: "[]"
+      attempt: "0"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.signal_type === "mean_reversion" && data.entry_condition.toLowerCase().includes("rsi");
+
+  - description: Unbacktestable hypothesis (tick data)
+    vars:
+      hypothesis: |
+        {"title": "Tick Scalping", "rationale": "Exploit microstructure at tick level", "supporting_evidence": ["Order book imbalance"], "currency_pairs": ["EURUSD=X"], "signal_horizon": "seconds", "confidence": 0.9}
+      notes: ""
+      critique_history: "[]"
+      attempt: "0"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.cannot_fix === true;
+
+  - description: Hypothesis with session preference
+    vars:
+      hypothesis: |
+        {"title": "USDJPY NY Breakout", "rationale": "USDJPY breaks out during NY session", "supporting_evidence": ["NY session volume surge"], "currency_pairs": ["USDJPY=X"], "signal_horizon": "hours", "confidence": 0.75}
+      notes: "Only trade during NY-London overlap"
+      critique_history: "[]"
+      attempt: "0"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.trading_sessions && data.trading_sessions.length > 0 && data.trading_hours_utc && data.trading_hours_utc.length > 0;
+
+  - description: Retry with critique
+    vars:
+      hypothesis: |
+        {"title": "EURUSD London Momentum", "rationale": "EURUSD shows momentum during London open", "supporting_evidence": ["London session volatility spike"], "currency_pairs": ["EURUSD=X"], "signal_horizon": "hours", "confidence": 0.8}
+      notes: ""
+      critique_history: |
+        [{"verdict": "FAIL", "attempt": 1, "specific_issues": [{"issue": "STOP_LOSS", "description": "Stop loss is vague", "suggested_fix": "Use specific pip value like 20 pips"}], "reasoning": "Stop loss missing numeric value"}]
+      attempt: "1"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.stop_loss && /\d/.test(data.stop_loss);
+      - type: llm-rubric
+        value: The stop_loss now includes a specific numeric pip value

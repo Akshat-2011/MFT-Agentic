@@ -1,0 +1,94 @@
+description: Risk Critic Agent Evaluations
+
+prompts:
+  - file://../prompts/risk_critic.txt
+  - file://../prompts/risk_critic_cot.txt
+  - file://../prompts/risk_critic_fewshot.txt
+
+tests:
+  - description: Healthy backtest — expect PASS
+    vars:
+      spec: |
+        {"name": "Test Strategy", "pair": "EURUSD", "signal_type": "momentum", "entry_condition": "Close > SMA(20)", "exit_condition": "Close < SMA(20)", "stop_loss": "20 pips", "position_sizing": "fixed", "trading_sessions": ["London"], "trading_hours_utc": ["07:00-11:00"], "lookback_window": "20 bars", "max_hold_period": "8 hours", "filters": []}
+      results: |
+        {"sharpe_ratio": 1.2, "max_drawdown_pct": 8.0, "win_rate": 0.55, "profit_factor": 1.8, "total_trades": 120, "avg_hold_hours": 4.5, "gross_pnl_pips": 600, "net_pnl_pips_after_costs": 450, "by_session": {"London": {"sharpe": 1.2, "trades": 120}}, "in_sample_sharpe": 1.15, "out_of_sample_sharpe": 1.1, "equity_curve_data": []}
+      backtest_error: ""
+      attempt: "1"
+      critique_history: "[]"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          return data.verdict === "PASS" && data.specific_issues.length === 0;
+
+  - description: Overfitting — expect FAIL with OVERFITTING
+    vars:
+      spec: |
+        {"name": "Overfit Strategy", "pair": "GBPUSD", "signal_type": "breakout", "entry_condition": "Close > SMA(50)", "exit_condition": "Close < SMA(50)", "stop_loss": "15 pips", "position_sizing": "fixed", "trading_sessions": ["London"], "trading_hours_utc": ["07:00-11:00"], "lookback_window": "50 bars", "max_hold_period": "12 hours", "filters": []}
+      results: |
+        {"sharpe_ratio": 2.5, "max_drawdown_pct": 5.0, "win_rate": 0.8, "profit_factor": 3.0, "total_trades": 12, "avg_hold_hours": 6.0, "gross_pnl_pips": 200, "net_pnl_pips_after_costs": 80, "by_session": {"London": {"sharpe": 2.5, "trades": 12}}, "in_sample_sharpe": 2.8, "out_of_sample_sharpe": 0.4, "equity_curve_data": []}
+      backtest_error: ""
+      attempt: "1"
+      critique_history: "[]"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const hasOverfit = data.specific_issues.some(i => i.issue === "OVERFITTING");
+          const hasFreq = data.specific_issues.some(i => i.issue === "TRADE_FREQUENCY");
+          return data.verdict === "FAIL" && hasOverfit && hasFreq;
+
+  - description: Backtest execution error
+    vars:
+      spec: |
+        {"name": "Broken Strategy", "pair": "USDJPY", "signal_type": "momentum", "entry_condition": "invalid syntax here", "exit_condition": "also broken", "stop_loss": "10 pips", "position_sizing": "fixed", "trading_sessions": ["NY"], "trading_hours_utc": ["12:00-16:00"], "lookback_window": "10 bars", "max_hold_period": "4 hours", "filters": []}
+      results: |
+        {"sharpe_ratio": 0, "max_drawdown_pct": 100, "win_rate": 0, "profit_factor": 0, "total_trades": 0, "avg_hold_hours": 0, "gross_pnl_pips": 0, "net_pnl_pips_after_costs": 0, "by_session": {}, "in_sample_sharpe": 0, "out_of_sample_sharpe": 0, "equity_curve_data": []}
+      backtest_error: "NameError: name 'compute_indicators' is not defined"
+      attempt: "1"
+      critique_history: "[]"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const hasError = data.specific_issues.some(i => i.issue === "BACKTEST_ERROR");
+          return data.verdict === "FAIL" && hasError;
+
+  - description: High drawdown
+    vars:
+      spec: |
+        {"name": "Aggressive Strategy", "pair": "EURUSD", "signal_type": "breakout", "entry_condition": "Close > High.rolling(5).max().shift(1)", "exit_condition": "Close < Low.rolling(5).min().shift(1)", "stop_loss": "5 pips", "position_sizing": "fixed", "trading_sessions": ["London", "NY"], "trading_hours_utc": ["07:00-11:00", "12:00-16:00"], "lookback_window": "5 bars", "max_hold_period": "2 hours", "filters": []}
+      results: |
+        {"sharpe_ratio": 0.3, "max_drawdown_pct": 25.0, "win_rate": 0.45, "profit_factor": 1.1, "total_trades": 80, "avg_hold_hours": 1.5, "gross_pnl_pips": 300, "net_pnl_pips_after_costs": 150, "by_session": {"London": {"sharpe": 0.3, "trades": 40}, "NY": {"sharpe": 0.3, "trades": 40}}, "in_sample_sharpe": 0.35, "out_of_sample_sharpe": 0.25, "equity_curve_data": []}
+      backtest_error: ""
+      attempt: "1"
+      critique_history: "[]"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const hasDrawdown = data.specific_issues.some(i => i.issue === "DRAWDOWN");
+          const hasSharpe = data.specific_issues.some(i => i.issue === "SHARPE_THRESHOLD");
+          return data.verdict === "FAIL" && hasDrawdown && hasSharpe;
+
+  - description: Stuck loop detection
+    vars:
+      spec: |
+        {"name": "Loop Strategy", "pair": "EURUSD", "signal_type": "momentum", "entry_condition": "Close > SMA(20)", "exit_condition": "Close < SMA(20)", "stop_loss": "20 pips", "position_sizing": "fixed", "trading_sessions": ["London"], "trading_hours_utc": ["07:00-11:00"], "lookback_window": "20 bars", "max_hold_period": "8 hours", "filters": []}
+      results: |
+        {"sharpe_ratio": 0.8, "max_drawdown_pct": 12.0, "win_rate": 0.48, "profit_factor": 1.3, "total_trades": 45, "avg_hold_hours": 3.0, "gross_pnl_pips": 200, "net_pnl_pips_after_costs": 100, "by_session": {"London": {"sharpe": 0.8, "trades": 45}}, "in_sample_sharpe": 0.85, "out_of_sample_sharpe": 0.75, "equity_curve_data": []}
+      backtest_error: ""
+      attempt: "3"
+      critique_history: |
+        [{"verdict": "FAIL", "attempt": 1, "specific_issues": [{"issue": "TRADE_FREQUENCY", "description": "Only 40 trades", "suggested_fix": "Relax filters"}], "reasoning": "Low trade count"}, {"verdict": "FAIL", "attempt": 2, "specific_issues": [{"issue": "TRADE_FREQUENCY", "description": "Only 42 trades", "suggested_fix": "Relax filters"}], "reasoning": "Low trade count"}]
+    assert:
+      - type: is-json
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const hasStuck = data.specific_issues.some(i => i.issue === "stuck_loop");
+          return data.verdict === "FAIL" && hasStuck;

@@ -21,3 +21,8 @@ When presenting changes, include:
 ## Exception
 
 No exceptions. Even for trivial fixes, present the diff and reasoning.
+
+## Response Protocol
+
+Think through each idea I propose and do not try to please me. Be completely unbiased in your approach if something is wrong point it out.
+

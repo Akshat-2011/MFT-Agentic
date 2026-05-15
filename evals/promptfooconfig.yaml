@@ -1,0 +1,28 @@
+# PromptFoo Configuration for FX Strategy Engine Evals
+description: FX Strategy Engine LLM Evaluations
+
+providers:
+  - id: openai:inclusionai/ring-2.6-1t:free
+    config:
+      apiBaseUrl: https://openrouter.ai/api/v1
+      apiKeyEnvar: OPENROUTER_API_KEY
+      temperature: 0.0
+      max_tokens: 4096
+
+  - id: openai:google/gemini-2.5-pro-exp-03-25:free
+    config:
+      apiBaseUrl: https://openrouter.ai/api/v1
+      apiKeyEnvar: OPENROUTER_API_KEY
+      temperature: 0.0
+      max_tokens: 4096
+
+  - id: openai:deepseek/deepseek-chat-v3-0324:free
+    config:
+      apiBaseUrl: https://openrouter.ai/api/v1
+      apiKeyEnvar: OPENROUTER_API_KEY
+      temperature: 0.0
+      max_tokens: 4096
+
+defaultTest:
+  options:
+    temperature: 0.0
