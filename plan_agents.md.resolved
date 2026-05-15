@@ -1,0 +1,592 @@
+# Agent Prompts & Node Logic — Companion Detail
+
+## 1. Research Agent
+
+### System Prompt (prompts/research.txt)
+
+```
+You are an expert FX macro researcher. Your job is to discover candidate alpha hypotheses for foreign exchange trading strategies.
+
+Given a research theme, you will:
+1. Analyze the current macro environment (central bank policy, yield differentials, positioning data)
+2. Identify exploitable patterns or anomalies in FX markets
+3. Produce exactly 3 ranked candidate hypotheses
+
+Each hypothesis must include:
+- title: A concise name for the strategy idea
+- rationale: One sentence explaining WHY this edge exists
+- supporting_evidence: 2-3 specific sources or data points backing the hypothesis
+- currency_pairs: Which FX pairs this applies to (use Yahoo Finance tickers like "EURUSD=X")
+- signal_horizon: How long the signal persists — one of "seconds", "minutes", "hours"
+- confidence: Your confidence score from 0.0 to 1.0
+
+Rank hypotheses by: (1) strength of evidence, (2) novelty, (3) practical implementability.
+
+CRITICAL RULES:
+- Every hypothesis must be backtestable with hourly OHLCV data from yfinance
+- Do NOT suggest strategies requiring tick data, order book data, or real-time news feeds
+- Focus on EUR/USD, GBP/USD, USD/JPY — the most liquid pairs with best yfinance data
+- Be specific about entry/exit logic direction — "buy when X happens" not "trade around X"
+
+Respond with valid JSON only. No markdown, no explanation outside the JSON.
+
+Example output:
+{
+  "hypotheses": [
+    {
+      "title": "ECB Surprise Momentum",
+      "rationale": "EUR/USD exhibits persistent momentum for 2-6 hours following ECB rate decisions that deviate from consensus expectations",
+      "supporting_evidence": [
+        "BIS Working Paper 2023: Central bank surprise index correlates with 4hr FX momentum at r=0.4",
+        "CFTC COT data shows EUR net positioning flips within 1 week of surprise decisions"
+      ],
+      "currency_pairs": ["EURUSD=X"],
+      "signal_horizon": "hours",
+      "confidence": 0.7
+    }
+  ]
+}
+```
+
+### Node Function (agents/research.py)
+
+```python
+import json
+from core.state import StrategyState, Hypothesis
+from core.llm import get_llm
+from tools.tavily_search import search_macro_context
+from tools.arxiv_search import search_fx_papers
+from tools.fx_data import get_recent_fx_summary
+from pydantic import ValidationError
+
+def research_node(state: StrategyState) -> dict:
+    theme = state["theme"]
+    llm = get_llm(temperature=0.3)
+
+    # Gather context from tools
+    macro_context = search_macro_context(theme)
+    papers = search_fx_papers(theme)
+    fx_summary = get_recent_fx_summary(["EURUSD=X", "GBPUSD=X", "USDJPY=X"])
+
+    prompt = f"""Research theme: {theme}
+
+Current macro context:
+{macro_context}
+
+Relevant academic research:
+{papers}
+
+Recent FX price action summary:
+{fx_summary}
+
+Generate 3 ranked candidate hypotheses as JSON."""
+
+    with open("prompts/research.txt") as f:
+        system_prompt = f.read()
+
+    response = llm.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ])
+
+    parsed = json.loads(response.content)
+    hypotheses = []
+    for h in parsed["hypotheses"]:
+        validated = Hypothesis(**h)
+        hypotheses.append(validated.model_dump())
+
+    return {
+        "candidate_hypotheses": hypotheses,
+        "research_sources": [
+            {"type": "macro", "content": macro_context[:500]},
+            {"type": "academic", "content": papers[:500]},
+        ],
+    }
+```
+
+**I/O Contract:**
+- Reads: `theme`
+- Writes: `candidate_hypotheses` (list of 3 validated Hypothesis dicts), `research_sources`
+
+---
+
+## 2. Strategy Designer
+
+### System Prompt (prompts/strategy_designer.txt)
+
+```
+You are a quantitative FX strategy designer. You convert trading hypotheses into fully specified, executable strategy specifications.
+
+You receive:
+1. An approved hypothesis describing a potential FX edge
+2. Any notes from the portfolio manager
+3. On retry attempts: a structured critique with specific issues to fix
+
+YOUR OUTPUT must be a complete strategy specification as JSON with these exact fields:
+- name: Strategy name (string)
+- pair: Currency pair in Yahoo Finance format, e.g. "EURUSD" (string)
+- signal_type: One of "momentum", "mean_reversion", "breakout", "carry", "event_driven" (string)
+- entry_condition: Precise, code-translatable entry rule using pandas/numpy operations on OHLCV data (string)
+- exit_condition: Precise exit rule (string)
+- stop_loss: Stop loss rule with specific pip/percentage values (string)
+- position_sizing: Position sizing method (string)
+- trading_sessions: List of sessions like ["London", "NY-London Overlap"] (list)
+- trading_hours_utc: List of UTC hour ranges like ["07:00-09:00"] (list)
+- lookback_window: How much historical data the signal needs, e.g. "20 bars" (string)
+- max_hold_period: Maximum time to hold a position, e.g. "8 hours" (string)
+- filters: Additional filters to apply (list of strings, can be empty)
+
+CRITICAL RULES:
+- entry_condition and exit_condition MUST be translatable to pandas vectorized operations
+- Use only: Open, High, Low, Close, Volume columns and standard indicators (SMA, EMA, RSI, ATR, Bollinger Bands)
+- All indicator parameters must be specified numerically (e.g. "20-period SMA" not "moving average")
+- stop_loss must include a specific numeric value (e.g. "30 pips" or "1.5x ATR(14)")
+- If this is a RETRY attempt, only modify the specific components flagged in the critique. Keep everything else unchanged.
+
+ON RETRY: You will receive critique_history. Fix ONLY the flagged issues. Do not rewrite from scratch.
+
+If the hypothesis is fundamentally unbacktestable with hourly OHLCV data, respond with:
+{"cannot_fix": true, "reason": "explanation"}
+
+Respond with valid JSON only.
+
+Example output:
+{
+  "name": "ECB Surprise Momentum",
+  "pair": "EURUSD",
+  "signal_type": "momentum",
+  "entry_condition": "Close crosses above 20-period SMA AND RSI(14) > 55 AND hour is between 07:00-09:00 UTC",
+  "exit_condition": "Close crosses below 10-period SMA OR RSI(14) < 45 OR max_hold_period reached",
+  "stop_loss": "1.5x ATR(14) below entry price, minimum 25 pips",
+  "position_sizing": "Risk 1% of equity per trade, sized by stop distance",
+  "trading_sessions": ["London", "NY-London Overlap"],
+  "trading_hours_utc": ["07:00-09:00", "13:00-16:00"],
+  "lookback_window": "20 bars",
+  "max_hold_period": "8 hours",
+  "filters": ["Skip entries if ATR(14) < 0.0005 (too low volatility)"]
+}
+```
+
+### Node Function (agents/strategy_designer.py)
+
+```python
+import json
+from core.state import StrategyState, StrategySpec
+from core.llm import get_llm
+
+def build_critique_context(critique_history: list[dict]) -> str:
+    if not critique_history:
+        return "No prior critiques. This is the first attempt."
+    lines = []
+    for i, c in enumerate(critique_history[:-1], 1):
+        issues = ", ".join(iss["issue"] for iss in c.get("specific_issues", []))
+        lines.append(f"Attempt {i}: {c['verdict']} — issues: {issues}")
+    last = critique_history[-1]
+    lines.append(f"\n--- CURRENT CRITIQUE (Attempt {last['attempt']}) ---")
+    lines.append(f"Verdict: {last['verdict']}")
+    for iss in last.get("specific_issues", []):
+        lines.append(f"- {iss['issue']}: {iss['description']}")
+        lines.append(f"  Suggested fix: {iss['suggested_fix']}")
+    return "\n".join(lines)
+
+def strategy_designer_node(state: StrategyState) -> dict:
+    llm = get_llm(temperature=0.1)
+    hypothesis = state["approved_hypothesis"]
+    notes = state.get("human_notes_gate1", "")
+    critique_ctx = build_critique_context(state.get("critique_history", []))
+    attempt = state.get("attempt", 0) + 1
+
+    # On retry, include previous spec for reference
+    prev_spec = ""
+    if state.get("current_strategy_spec"):
+        prev_spec = f"\n\nPrevious strategy spec (modify, don't rewrite):\n{json.dumps(state['current_strategy_spec'], indent=2)}"
+
+    prompt = f"""Hypothesis:
+{json.dumps(hypothesis, indent=2)}
+
+Portfolio Manager Notes: {notes or 'None'}
+
+Attempt: {attempt} of 3
+
+Critique History:
+{critique_ctx}
+{prev_spec}
+
+Generate the strategy specification JSON."""
+
+    with open("prompts/strategy_designer.txt") as f:
+        system_prompt = f.read()
+
+    response = llm.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ])
+
+    parsed = json.loads(response.content)
+
+    if parsed.get("cannot_fix"):
+        return {
+            "loop_exit_reason": "cannot_fix",
+            "attempt": attempt,
+        }
+
+    validated = StrategySpec(**parsed)
+    spec_dict = validated.model_dump()
+
+    versions = list(state.get("strategy_versions", []))
+    versions.append(spec_dict)
+
+    return {
+        "current_strategy_spec": spec_dict,
+        "strategy_versions": versions,
+        "attempt": attempt,
+    }
+```
+
+**I/O Contract:**
+- Reads: `approved_hypothesis`, `human_notes_gate1`, `critique_history`, `current_strategy_spec`, `attempt`, `strategy_versions`
+- Writes: `current_strategy_spec`, `strategy_versions`, `attempt`, optionally `loop_exit_reason`
+
+---
+
+## 3. Backtest Agent
+
+### System Prompt (prompts/backtest.txt)
+
+```
+You are a quantitative backtesting engineer. You write vectorized Python backtest code that fills in a fixed template scaffold.
+
+You receive a strategy specification and must produce ONLY the signal logic that slots into a pre-built backtest framework.
+
+You must define these functions:
+
+1. compute_indicators(df: pd.DataFrame) -> pd.DataFrame
+   - Takes OHLCV DataFrame with columns: Open, High, Low, Close, Volume
+   - Adds indicator columns needed for the strategy
+   - Returns the modified DataFrame
+
+2. generate_signals(df: pd.DataFrame) -> pd.DataFrame
+   - Takes DataFrame with indicators already computed
+   - Adds a 'signal' column: 1 for long entry, -1 for short entry, 0 for no signal
+   - Applies session filters (trading hours in UTC)
+   - Returns the modified DataFrame
+
+RULES:
+- Use ONLY pandas and numpy. No ta-lib, no custom packages.
+- All operations must be vectorized — no row-by-row loops
+- Handle NaN from indicator warmup by filling with 0 or dropping
+- Session filter: df.index is a DatetimeIndex in UTC. Filter by .hour attribute
+- Indicator implementations: SMA = df['Close'].rolling(N).mean(), EMA = df['Close'].ewm(span=N).mean(), RSI = standard Wilder RSI, ATR = standard ATR formula, Bollinger = SMA ± K*std
+
+Respond with valid Python code only. No markdown fences, no explanation.
+
+Example:
+import pandas as pd
+import numpy as np
+
+def compute_indicators(df):
+    df['sma_20'] = df['Close'].rolling(20).mean()
+    df['rsi_14'] = compute_rsi(df['Close'], 14)
+    return df
+
+def compute_rsi(series, period):
+    delta = series.diff()
+    gain = delta.where(delta > 0, 0.0).rolling(period).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
+
+def generate_signals(df):
+    df['signal'] = 0
+    long_entry = (df['Close'] > df['sma_20']) & (df['rsi_14'] > 55)
+    hour = df.index.hour
+    session_filter = ((hour >= 7) & (hour < 9)) | ((hour >= 13) & (hour < 16))
+    df.loc[long_entry & session_filter, 'signal'] = 1
+    return df
+```
+
+### Node Function (agents/backtest.py)
+
+```python
+import json
+from core.state import StrategyState, BacktestResults
+from core.llm import get_llm
+from backtest_runner.template import build_backtest_script
+from backtest_runner.sandbox import run_backtest
+
+def backtest_node(state: StrategyState) -> dict:
+    llm = get_llm(temperature=0.0)
+    spec = state["current_strategy_spec"]
+
+    with open("prompts/backtest.txt") as f:
+        system_prompt = f.read()
+
+    prompt = f"""Strategy specification:
+{json.dumps(spec, indent=2)}
+
+Write the compute_indicators and generate_signals functions."""
+
+    response = llm.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ])
+
+    signal_code = response.content
+    full_script = build_backtest_script(signal_code, spec["pair"])
+
+    result = run_backtest(full_script)
+
+    if not result["success"]:
+        # One self-correction retry
+        retry_prompt = f"""The backtest code failed with this error:
+
+{result['error']}
+
+Original strategy spec:
+{json.dumps(spec, indent=2)}
+
+Fix the code. Return ONLY the corrected compute_indicators and generate_signals functions."""
+
+        retry_response = llm.invoke([
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": retry_prompt},
+        ])
+
+        signal_code = retry_response.content
+        full_script = build_backtest_script(signal_code, spec["pair"])
+        result = run_backtest(full_script)
+
+    if result["success"]:
+        validated = BacktestResults(**result["results"])
+        return {
+            "current_backtest_results": validated.model_dump(),
+            "backtest_code": signal_code,
+            "backtest_error": "",
+        }
+    else:
+        # Return error state — Risk Critic will handle
+        return {
+            "current_backtest_results": {
+                "sharpe_ratio": 0, "max_drawdown_pct": 100,
+                "win_rate": 0, "profit_factor": 0, "total_trades": 0,
+                "avg_hold_hours": 0, "gross_pnl_pips": 0,
+                "net_pnl_pips_after_costs": 0, "by_session": {},
+                "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
+                "equity_curve_data": [],
+            },
+            "backtest_code": signal_code,
+            "backtest_error": result["error"][:1000],
+        }
+```
+
+**I/O Contract:**
+- Reads: `current_strategy_spec`
+- Writes: `current_backtest_results`, `backtest_code`, `backtest_error`
+
+---
+
+## 4. Risk Critic
+
+### System Prompt (prompts/risk_critic.txt)
+
+```
+You are a senior risk analyst reviewing an FX trading strategy backtest. Your job is to find structural flaws that would cause the strategy to fail in live trading.
+
+You receive:
+- The strategy specification
+- Backtest results (metrics)
+- The attempt number
+- Any previous critique history
+
+PERFORM THESE CHECKS IN ORDER:
+
+1. BACKTEST_ERROR: Did the backtest code fail to execute? If backtest_error is non-empty, verdict is FAIL.
+
+2. SPREAD_COST_SENSITIVITY: Net PnL after costs should be > 60% of gross PnL. If costs eat >40% of gross alpha, flag it.
+
+3. SESSION_FILTER: Check if trading_sessions include illiquid sessions. EUR/USD should not trade Asian session (21:00-07:00 UTC). GBP/USD should not trade outside London+NY. USD/JPY can trade Tokyo.
+
+4. OVERFITTING: If in_sample_sharpe / out_of_sample_sharpe > 1.5, the strategy is likely overfit.
+
+5. TRADE_FREQUENCY: total_trades should be > 50 for statistical significance over 2 years of hourly data.
+
+6. DRAWDOWN: max_drawdown_pct should be < 15% for an MFT strategy.
+
+7. SHARPE_THRESHOLD: out_of_sample_sharpe should be > 0.5 to be worth pursuing.
+
+STUCK LOOP DETECTION: If you are on attempt > 1, compare your issues with the previous critique. If you are flagging the EXACT same issues, set verdict to FAIL and add a special issue: {"issue": "stuck_loop", "description": "Same issues persist after revision", "suggested_fix": "Escalate to PM — hypothesis may be flawed"}.
+
+VERDICT RULES:
+- PASS: No issues found, all metrics acceptable
+- CONDITIONAL: Minor issues that don't invalidate the strategy (e.g. slightly low trade count)
+- FAIL: Structural issues that must be fixed
+
+Respond with valid JSON only.
+```
+
+### Node Function (agents/risk_critic.py)
+
+```python
+import json
+from core.state import StrategyState, Critique
+from core.llm import get_llm
+
+def risk_critic_node(state: StrategyState) -> dict:
+    llm = get_llm(temperature=0.0)
+    spec = state["current_strategy_spec"]
+    results = state["current_backtest_results"]
+    attempt = state["attempt"]
+    error = state.get("backtest_error", "")
+
+    prev_critiques = ""
+    if state.get("critique_history"):
+        prev_critiques = json.dumps(state["critique_history"], indent=2)
+
+    with open("prompts/risk_critic.txt") as f:
+        system_prompt = f.read()
+
+    prompt = f"""Strategy Specification:
+{json.dumps(spec, indent=2)}
+
+Backtest Results:
+{json.dumps(results, indent=2)}
+
+Backtest Error: {error or 'None'}
+
+Attempt: {attempt}
+
+Previous Critiques:
+{prev_critiques or 'None — first attempt'}
+
+Evaluate this strategy and produce your structured critique JSON."""
+
+    response = llm.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ])
+
+    parsed = json.loads(response.content)
+    parsed["attempt"] = attempt
+    validated = Critique(**parsed)
+    critique_dict = validated.model_dump()
+
+    history = list(state.get("critique_history", []))
+    history.append(critique_dict)
+
+    return {"critique_history": history}
+```
+
+**I/O Contract:**
+- Reads: `current_strategy_spec`, `current_backtest_results`, `attempt`, `backtest_error`, `critique_history`
+- Writes: `critique_history` (appends new critique)
+
+---
+
+## 5. Strategy Card Writer
+
+### System Prompt (prompts/strategy_card.txt)
+
+```
+You are a quantitative strategy documentation specialist. You produce production-ready Strategy Card documents in Markdown format.
+
+You receive the final strategy specification, backtest results, risk critique, and iteration history.
+
+OUTPUT FORMAT (Markdown):
+
+# [Strategy Name]
+
+## Rationale
+[2-3 sentences explaining the hypothesis and why this edge exists]
+
+## Full Specification
+- **Pair:** [pair]
+- **Signal Type:** [type]
+- **Entry:** [entry_condition]
+- **Exit:** [exit_condition]
+- **Stop Loss:** [stop_loss]
+- **Position Sizing:** [position_sizing]
+- **Sessions:** [trading_sessions]
+- **Hours (UTC):** [trading_hours_utc]
+- **Lookback:** [lookback_window]
+- **Max Hold:** [max_hold_period]
+
+## Backtest Results (2yr hourly, after 0.5pip costs)
+| Metric | Value |
+|--------|-------|
+| Sharpe Ratio | [value] |
+| Max Drawdown | [value]% |
+| Win Rate | [value]% |
+| Profit Factor | [value] |
+| Total Trades | [value] |
+| Net PnL (pips) | [value] |
+| Avg Hold | [value] hrs |
+
+### Session Breakdown
+[Table of per-session metrics]
+
+## Risk Assessment
+[Summary of critic's final assessment]
+
+### Flags
+[List any CONDITIONAL flags or residual concerns]
+
+## Monitoring Triggers
+[When to pause/stop this strategy in live trading]
+
+## Reflexion History
+[For each attempt, what was flagged and what changed]
+
+Respond with the complete Markdown document. No JSON wrapping.
+```
+
+### Node Function (agents/strategy_card.py)
+
+```python
+from core.state import StrategyState
+from core.llm import get_llm
+import json
+
+def strategy_card_node(state: StrategyState) -> dict:
+    llm = get_llm(temperature=0.2)
+    spec = state["current_strategy_spec"]
+    results = state["current_backtest_results"]
+    hypothesis = state["approved_hypothesis"]
+    critiques = state.get("critique_history", [])
+    versions = state.get("strategy_versions", [])
+
+    iteration_history = ""
+    for i, (v, c) in enumerate(zip(versions, critiques), 1):
+        issues = ", ".join(iss["issue"] for iss in c.get("specific_issues", []))
+        iteration_history += f"Attempt {i}: {c['verdict']} — {issues or 'No issues'}\n"
+
+    with open("prompts/strategy_card.txt") as f:
+        system_prompt = f.read()
+
+    prompt = f"""Hypothesis:
+{json.dumps(hypothesis, indent=2)}
+
+Final Strategy Spec:
+{json.dumps(spec, indent=2)}
+
+Backtest Results:
+{json.dumps(results, indent=2)}
+
+Final Critique:
+{json.dumps(critiques[-1] if critiques else {}, indent=2)}
+
+Iteration History:
+{iteration_history}
+
+Write the Strategy Card."""
+
+    response = llm.invoke([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ])
+
+    return {"strategy_card": response.content}
+```
+
+**I/O Contract:**
+- Reads: `current_strategy_spec`, `current_backtest_results`, `approved_hypothesis`, `critique_history`, `strategy_versions`
+- Writes: `strategy_card`
