@@ -1,5 +1,6 @@
 from __future__ import annotations
-from typing import Optional
+import operator
+from typing import Annotated, Optional
 from typing_extensions import TypedDict
 from pydantic import BaseModel, Field
 
@@ -89,7 +90,7 @@ class StrategyState(TypedDict):
     human_notes_gate1: str
     
     # Parallel pipelines
-    pipeline_results: list[dict]
+    pipeline_results: Annotated[list[dict], operator.add]
     
     # Final output
     final_strategy_cards: list[str]
