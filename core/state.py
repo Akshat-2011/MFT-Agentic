@@ -3,6 +3,31 @@ from typing import Optional
 from typing_extensions import TypedDict
 from pydantic import BaseModel, Field
 
+# --- Pydantic models for validation ---
+
+class ResearchPlan(BaseModel):
+    theme: str
+    target_pairs: list[str] = Field(default_factory=list)
+    preferred_horizon: str = ""
+    risk_constraints: dict = Field(default_factory=dict)
+    session_preferences: dict = Field(default_factory=dict)
+    strategy_type_hint: str = ""
+    data_sources_needed: list[str] = Field(default_factory=lambda: ["tavily", "arxiv", "fx_data", "fred_data", "cot_data"])
+    num_hypotheses_requested: int = 3
+
+class PipelineResult(BaseModel):
+    hypothesis: dict = Field(default_factory=dict)
+    approved: bool = False
+    strategy_spec: dict = Field(default_factory=dict)
+    backtest_results: dict = Field(default_factory=dict)
+    critique_history: list[dict] = Field(default_factory=list)
+    strategy_card: str = ""
+    backtest_code: str = ""
+    backtest_error: str = ""
+    loop_exit_reason: str = ""
+    attempt: int = 0
+    strategy_versions: list[dict] = Field(default_factory=list)
+
 class Hypothesis(BaseModel):
     title: str
     rationale: str
@@ -50,20 +75,21 @@ class Critique(BaseModel):
     specific_issues: list[CritiqueIssue] = Field(default_factory=list)
     reasoning: str = ""
 
+# --- LangGraph State ---
+
 class StrategyState(TypedDict):
-    theme: str
-    research_sources: list[dict]
+    # Query & planning
+    raw_query: str
+    research_plan: dict
+    
+    # Research phase
+    parsed_sources: list[dict]
     candidate_hypotheses: list[dict]
-    approved_hypothesis: dict
+    approved_hypothesis_indices: list[int]
     human_notes_gate1: str
-    attempt: int
-    strategy_versions: list[dict]
-    critique_history: list[dict]
-    current_strategy_spec: dict
-    current_backtest_results: dict
-    backtest_code: str
-    backtest_error: str
-    loop_exit_reason: str
-    human_decision_gate2: str
-    human_notes_gate2: str
-    strategy_card: str
+    
+    # Parallel pipelines
+    pipeline_results: list[dict]
+    
+    # Final output
+    final_strategy_cards: list[str]
