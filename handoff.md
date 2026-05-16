@@ -31,8 +31,16 @@
 ### Phase 3: Planner Agent
 - [x] `agents/planner.py` — Parses raw_query → structured ResearchPlan via LLM
 
+### Phase 3.5: Data Router Agent
+- [x] `agents/data_router.py` — Deterministic routing layer (no LLM):
+  - Extracts unique currencies from `target_pairs` (e.g., `EURUSD` → `EUR` + `USD`)
+  - Maps currencies to FX tickers (`=X` suffix), FRED yield series, and COT codes
+  - Demo scope: 4 major currencies (USD, EUR, GBP, JPY)
+  - Generates contextual Tavily and arXiv search queries
+  - Outputs structured `DataRequest` consumed by source parser
+
 ### Phase 4: Source Parser Agents
-- [x] `agents/source_parser.py` — Parallel tool fetching + parallel LLM parsing:
+- [x] `agents/source_parser.py` — Dynamic tool fetching + parallel LLM parsing:
   - 5 source tools: Tavily, arXiv, FX data, FRED, COT
   - ThreadPoolExecutor for both fetch and parse phases
   - Graceful error handling per source
@@ -127,6 +135,7 @@
 | JPY pip value calculation | `backtest_runner/template.py` | ✅ FIXED | Template now detects JPY pairs and uses `pip_multiplier = 100` instead of 10,000. |
 | Markdown fences in LLM output | `agents/backtest.py` | ✅ FIXED | Added `_strip_code_fences()` helper that strips ` ```python ... ``` ` wrappers before injecting into template. |
 | Error handling in Streamlit UI | `app.py` | ✅ FIXED | All 6 `graph.stream()` calls wrapped in try/except with `st.error()` display, traceback logging, and "Clear Error & Restart" button. |
+| Data tool hardcoding | `tools/fred_data.py`, `tools/cot_data.py` | ✅ FIXED | Added `data_router` node that maps `target_pairs` dynamically to FX tickers, FRED series, and COT currencies. Demo scope: 4 majors (USD, EUR, GBP, JPY). |
 
 ---
 

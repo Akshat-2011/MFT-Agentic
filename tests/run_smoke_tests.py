@@ -88,4 +88,43 @@ sg = build_pipeline_subgraph()
 assert sg is not None
 print('test_subgraph_compiles PASS')
 
+# Test 8
+from core.state import DataRequest
+dr = DataRequest(
+    fx_tickers=["EURUSD=X"],
+    fred_series=["DGS10"],
+    cot_currencies=["EUR", "USD"],
+    tavily_queries=["test query"],
+    arxiv_queries=["test query"],
+)
+assert dr.fx_tickers == ["EURUSD=X"]
+print('test_data_request_model PASS')
+
+# Test 9
+from agents.data_router import data_router_node
+state = {
+    "research_plan": {
+        "theme": "test theme",
+        "target_pairs": ["EURUSD", "GBPJPY"],
+        "data_sources_needed": ["fx_data", "fred_data", "cot_data"],
+    }
+}
+result = data_router_node(state)
+dr = result["data_request"]
+assert "EURUSD=X" in dr["fx_tickers"]
+assert "GBPJPY=X" in dr["fx_tickers"]
+assert "DGS10" in dr["fred_series"]
+assert "IRLTLT01GBM156N" in dr["fred_series"]
+assert "EUR" in dr["cot_currencies"]
+assert "GBP" in dr["cot_currencies"]
+assert "JPY" in dr["cot_currencies"]
+print('test_data_router_routing PASS')
+
+# Test 10
+from agents.data_router import _extract_currencies
+assert sorted(_extract_currencies(["EURUSD"])) == ["EUR", "USD"]
+assert sorted(_extract_currencies(["GBPJPY"])) == ["GBP", "JPY"]
+assert sorted(_extract_currencies(["EURUSD", "GBPJPY"])) == ["EUR", "GBP", "JPY", "USD"]
+print('test_extract_currencies PASS')
+
 print('\nAll smoke tests passed!')

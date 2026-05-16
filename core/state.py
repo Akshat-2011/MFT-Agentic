@@ -16,6 +16,13 @@ class ResearchPlan(BaseModel):
     data_sources_needed: list[str] = Field(default_factory=lambda: ["tavily", "arxiv", "fx_data", "fred_data", "cot_data"])
     num_hypotheses_requested: int = 3
 
+class DataRequest(BaseModel):
+    fx_tickers: list[str] = Field(default_factory=list)
+    fred_series: list[str] = Field(default_factory=list)
+    cot_currencies: list[str] = Field(default_factory=list)
+    tavily_queries: list[str] = Field(default_factory=list)
+    arxiv_queries: list[str] = Field(default_factory=list)
+
 class PipelineResult(BaseModel):
     hypothesis: dict = Field(default_factory=dict)
     approved: bool = False
@@ -82,6 +89,9 @@ class StrategyState(TypedDict):
     # Query & planning
     raw_query: str
     research_plan: dict
+    
+    # Data routing
+    data_request: dict
     
     # Research phase
     parsed_sources: list[dict]

@@ -1,5 +1,5 @@
 import pytest
-from core.state import ResearchPlan, PipelineResult, Hypothesis, StrategySpec
+from core.state import ResearchPlan, PipelineResult, Hypothesis, StrategySpec, DataRequest
 from backtest_runner.sandbox import run_backtest
 
 def test_research_plan_model():
@@ -53,3 +53,31 @@ def test_subgraph_compiles():
     from graph.subgraph import build_pipeline_subgraph
     sg = build_pipeline_subgraph()
     assert sg is not None
+
+def test_data_request_model():
+    dr = DataRequest(
+        fx_tickers=["EURUSD=X", "GBPUSD=X"],
+        fred_series=["DGS10", "IRLTLT01EZM156N"],
+        cot_currencies=["EUR", "GBP", "USD"],
+        tavily_queries=["EURUSD macro outlook"],
+        arxiv_queries=["FX momentum strategies"],
+    )
+    assert dr.fx_tickers == ["EURUSD=X", "GBPUSD=X"]
+    assert "DGS10" in dr.fred_series
+    assert "EUR" in dr.cot_currencies
+
+def test_data_router_node():
+    from agents.data_router import data_router_node
+    state = {
+        "research_plan": {
+            "theme": "EURUSD momentum",
+            "target_pairs": ["EURUSD"],
+            "data_sources_needed": ["fx_data", "fred_data", "cot_data"],
+        }
+    }
+    result = data_router_node(state)
+    dr = result["data_request"]
+    assert "EURUSD=X" in dr["fx_tickers"]
+    assert "DGS10" in dr["fred_series"]
+    assert "EUR" in dr["cot_currencies"]
+    assert "USD" in dr["cot_currencies"]

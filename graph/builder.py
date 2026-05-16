@@ -5,6 +5,7 @@ from core.state import StrategyState
 
 def build_graph():
     from agents.planner import planner_node
+    from agents.data_router import data_router_node
     from agents.source_parser import source_parser_node
     from agents.research import research_node
     from graph.subgraph import build_pipeline_subgraph
@@ -80,6 +81,7 @@ def build_graph():
     builder = StateGraph(StrategyState)
     
     builder.add_node("planner", planner_node)
+    builder.add_node("data_router", data_router_node)
     builder.add_node("source_parser", source_parser_node)
     builder.add_node("research", research_node)
     builder.add_node("human_gate_1", human_gate_1)
@@ -88,7 +90,8 @@ def build_graph():
     builder.add_node("aggregate", aggregate_results)
     
     builder.add_edge(START, "planner")
-    builder.add_edge("planner", "source_parser")
+    builder.add_edge("planner", "data_router")
+    builder.add_edge("data_router", "source_parser")
     builder.add_edge("source_parser", "research")
     builder.add_edge("research", "human_gate_1")
     builder.add_conditional_edges("human_gate_1", route_after_gate1, {

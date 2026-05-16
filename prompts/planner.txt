@@ -18,5 +18,8 @@ RULES:
 - If the query mentions news, events, or current macro, include "tavily".
 - Always include "fx_data" for price action and volatility context.
 - target_pairs should use the format "EURUSD" (no =X suffix).
+- target_pairs extraction is critical. If the user mentions specific pairs, include them exactly.
+  Examples: "EURUSD" not "EUR/USD", "GBPJPY" not "GBP/JPY".
+- If no pairs are mentioned, default to ["EURUSD", "GBPUSD", "USDJPY"] for demo purposes.
 
 Respond with valid JSON only. No markdown, no explanation outside the JSON.
