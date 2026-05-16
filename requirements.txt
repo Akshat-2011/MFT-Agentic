@@ -9,4 +9,5 @@ python-dotenv>=1.0.0
 tavily-python>=0.3.0
 arxiv>=2.0.0
 langsmith>=0.1.0
+langgraph-checkpoint-sqlite>=1.0.0
 promptfoo>=0.100.0

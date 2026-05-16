@@ -1,8 +1,8 @@
 # FX Strategy Generation Engine — Session Handoff
 
-**Date:** 2026-05-15
+**Date:** 2026-05-16
 **Branch:** master
-**Last Commit:** `88b5ea2` — Add LangSmith tracing + PromptFoo eval framework
+**Last Commit:** `04d6913` — Phase 6-10: Complete strategy pipeline subgraph, backtest agent, strategy card, main graph with parallel Send, Streamlit UI, and integration tests
 
 ---
 
@@ -12,7 +12,8 @@
 - [x] `core/state.py` — Extended schema:
   - `ResearchPlan` model (theme, pairs, horizon, risk constraints, sources, num hypotheses)
   - `PipelineResult` model (isolated pipeline state: hypothesis, spec, backtest, critique, card)
-  - Updated `StrategyState` TypedDict for parallel pipelines, multi-approval Gate #1, aggregated output
+  - `StrategyState` TypedDict for parallel pipelines, multi-approval Gate #1, aggregated output
+  - `Hypothesis`, `StrategySpec`, `BacktestResults`, `Critique`, `CritiqueIssue` models
 
 ### Phase 2: Prompt Files (7 Base + 4 Variants)
 - [x] `prompts/planner.txt` — Query planning (natural language → structured ResearchPlan)
@@ -40,6 +41,55 @@
 - [x] `agents/research.py` — Consumes parsed sources → ranked candidate hypotheses
   - Validates each hypothesis against `Hypothesis` Pydantic model
 
+### Phase 6: Pipeline Subgraph
+- [x] `graph/subgraph.py` — Isolated strategy pipeline (`PipelineState` TypedDict):
+  - Nodes: `strategy_designer` → `backtest` → `risk_critic` → `human_gate_2` → `strategy_card_writer`
+  - Reflexion loop: max 3 attempts, stuck loop detection (same issues across consecutive critiques), rolling critique summary
+  - Gate #2 interrupt: presents strategy spec, backtest results, critique, iteration history; supports approve / modify / reject
+
+### Phase 7: Remaining Agents
+- [x] `agents/strategy_designer.py` — DONE (from earlier)
+- [x] `agents/risk_critic.py` — DONE (from earlier)
+- [x] `agents/backtest.py` — Signal code generation + sandbox execution:
+  - Invokes LLM with `prompts/backtest.txt` to generate `compute_indicators` and `generate_signals`
+  - Wraps generated code in `backtest_runner/template.py` scaffold
+  - Runs via `backtest_runner/sandbox.py` with 30s timeout
+  - One automatic retry on sandbox failure
+  - Falls back to zeroed metrics on persistent failure
+- [x] `agents/strategy_card.py` — Markdown strategy card generation:
+  - Consumes hypothesis, final spec, backtest results, critique history, iteration history
+  - Generates human-readable strategy card via LLM with `prompts/strategy_card.txt`
+
+### Phase 8: Main Graph Builder
+- [x] `graph/builder.py` — Main `StateGraph` with parallel `Send` subgraphs:
+  - Flow: `planner` → `source_parser` → `research` → `human_gate_1` → `prepare_pipeline` → parallel `pipeline` subgraphs → `aggregate`
+  - Gate #1 interrupt: presents research plan + candidate hypotheses; supports multi-select approve or reject + redirect
+  - Redirect loop: rejected queries route back to `research` with new direction
+  - `Send` spawns one pipeline per approved hypothesis with isolated `PipelineState`
+  - `operator.add` on `pipeline_results` aggregates outputs from parallel runs
+  - Checkpointer: `InMemorySaver()`
+
+### Phase 9: Streamlit UI
+- [x] `app.py` — Full Streamlit entry point:
+  - Query input with example prompt
+  - "Run Pipeline" button streams graph up to first interrupt
+  - Planner Preview expander (theme, pairs, horizon, sources, num hypotheses)
+  - Gate #1: checkbox multi-select for hypotheses, notes field, Approve / Reject & Redirect
+  - Gate #2: strategy spec JSON, backtest results JSON, critique verdict, iteration history; Approve / Modify / Reject
+  - Final output: rendered markdown strategy cards in expanders
+  - Thread-scoped state via `uuid.uuid4()`
+
+### Phase 10: Integration Tests
+- [x] `tests/test_integration.py` — pytest suite:
+  - `ResearchPlan` model instantiation
+  - `PipelineResult` model instantiation
+  - `Hypothesis` validation
+  - `StrategySpec` validation
+  - Backtest sandbox smoke test
+  - Main graph compilation (`build_graph`)
+  - Pipeline subgraph compilation (`build_pipeline_subgraph`)
+- [x] `tests/run_smoke_tests.py` — Standalone smoke test runner (same tests as pytest, no pytest dependency)
+
 ### LangSmith + PromptFoo Integration
 - [x] `requirements.txt` — Added `langsmith>=0.1.0`, `promptfoo>=0.100.0`
 - [x] `core/config.py` — Added LangSmith env vars (project: `fx-strategy-engine`)
@@ -62,23 +112,21 @@
 
 ## What's In Progress
 
-**Phase 6: Pipeline Subgraph** — NOT STARTED
-- `graph/subgraph.py` — Isolated strategy pipeline (designer → backtest → critic → gate 2 → card)
+**ALL PHASES COMPLETE.** Phases 1–10 are implemented and committed. No active development in progress.
 
-**Phase 7: Remaining Agents** — PARTIALLY DONE
-- [x] `agents/strategy_designer.py` — DONE
-- [x] `agents/risk_critic.py` — DONE
-- [ ] `agents/backtest.py` — NOT STARTED
-- [ ] `agents/strategy_card.py` — NOT STARTED
+---
 
-**Phase 8: Main Graph Builder** — NOT STARTED
-- `graph/builder.py` — Main StateGraph with parallel `Send` subgraphs
+## Known Issues / Technical Debt
 
-**Phase 9: Streamlit UI** — NOT STARTED
-- `app.py` — Planner preview + multi-approval Gate #1 + Gate #2 + final cards
-
-**Phase 10: Integration Tests** — NOT STARTED
-- `tests/test_integration.py` — Schema validation + sandbox smoke tests
+| Issue | Location | Severity | Notes |
+|-------|----------|----------|-------|
+| Backtest template robustness | `backtest_runner/template.py` | ✅ FIXED | Now enforces stop-loss, max-hold-period, position sizing from spec, session filters, and proper 70/30 IS/OOS Sharpe split. JPY-aware pip multiplier (100 vs 10,000). |
+| COT data parsing is brittle | `tools/cot_data.py` | Medium | Scrapes HTML from `cftc.gov` and parses with pipe-delimited `pd.read_csv`. Will break if CFTC changes page layout or file format. |
+| Persistent checkpointer | `graph/builder.py`, `graph/subgraph.py` | ✅ FIXED | Replaced `InMemorySaver` with `SqliteSaver` from `langgraph-checkpoint-sqlite`. State now persists to `checkpoints.db`. |
+| Integration tests expanded | `tests/test_pipeline.py` | ✅ FIXED | New `test_pipeline.py` with 6 pytest cases covering backtest success, retry logic, persistent failure, sandbox execution, markdown fence stripping, and JPY pip multiplier. |
+| JPY pip value calculation | `backtest_runner/template.py` | ✅ FIXED | Template now detects JPY pairs and uses `pip_multiplier = 100` instead of 10,000. |
+| Markdown fences in LLM output | `agents/backtest.py` | ✅ FIXED | Added `_strip_code_fences()` helper that strips ` ```python ... ``` ` wrappers before injecting into template. |
+| Error handling in Streamlit UI | `app.py` | ✅ FIXED | All 6 `graph.stream()` calls wrapped in try/except with `st.error()` display, traceback logging, and "Clear Error & Restart" button. |
 
 ---
 
@@ -109,29 +157,23 @@
 
 ## Next Steps (Priority Order)
 
-1. **Phase 6:** Implement `graph/subgraph.py` — isolated pipeline subgraph
-2. **Phase 7:** Implement `agents/backtest.py` and `agents/strategy_card.py`
-3. **Phase 8:** Implement `graph/builder.py` — main graph with `Send` parallel pipelines
-4. **Phase 9:** Implement `app.py` — Streamlit UI with planner preview + multi-approval
-5. **Phase 10:** Write integration tests and run smoke tests
+1. **Run full end-to-end tests:** Execute the Streamlit app against a real query, walk through Gate #1 and Gate #2, verify strategy cards render correctly
+2. **Evaluate prompt variants:** Run `evals/run_evals.py` + PromptFoo to compare zero-shot vs CoT vs few-shot performance on strategy designer and risk critic
+3. **Demo preparation:** Prepare a recorded walkthrough or live demo script showing planner → research → approval → pipeline → strategy card flow
+4. **Address remaining technical debt:** See "Known Issues / Technical Debt" above — only COT data parsing brittleness remains
 
 ---
 
 ## Files to Touch Next
 
 ```
-graph/
-  subgraph.py      # NEW — isolated strategy pipeline subgraph
-  builder.py       # NEW — main LangGraph with Send
+tools/
+  cot_data.py      # HARDEN — add fallback parsing or API-based COT data source
 
-agents/
-  backtest.py      # NEW — signal code generation + sandbox execution
-  strategy_card.py # NEW — markdown strategy card writer
+evals/
+  run_evals.py     # RUN — execute PromptFoo evaluations across prompt variants
 
-app.py             # NEW — Streamlit entry point
-
-tests/
-  test_integration.py  # NEW — smoke tests
+app.py             # POLISH — UI refinements for demo readiness
 ```
 
 ---

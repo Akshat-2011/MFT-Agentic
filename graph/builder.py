@@ -1,5 +1,5 @@
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import interrupt, Send
 from core.state import StrategyState
 
@@ -102,5 +102,5 @@ def build_graph():
     builder.add_edge("pipeline", "aggregate")
     builder.add_edge("aggregate", END)
     
-    checkpointer = InMemorySaver()
+    checkpointer = SqliteSaver.from_conn_string("checkpoints.db")
     return builder.compile(checkpointer=checkpointer)

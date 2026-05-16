@@ -1,11 +1,12 @@
 def build_backtest_script(signal_code: str, pair: str) -> str:
     return f'''
 import json
+import re
 import pandas as pd
 import numpy as np
 import yfinance as yf
 
-# --- user-provided signal logic ---
+# --- user-provided signal logic & spec constants ---
 {signal_code}
 
 # --- fetch data ---
@@ -20,33 +21,122 @@ if "Adj Close" in df.columns:
 df = compute_indicators(df)
 df = generate_signals(df)
 
-# --- backtest engine ---
+# --- config ---
 initial_capital = 10000.0
 capital = initial_capital
 position = 0
 entry_price = 0.0
+entry_idx = 0
 equity = []
 trades = []
-session_map = {{7: "London", 8: "London", 13: "NY_London_Overlap", 14: "NY_London_Overlap", 15: "NY_London_Overlap"}}
-in_sample_cutoff = int(len(df) * 0.7)
 
+pip_multiplier = 100 if "JPY" in "{pair}" else 10000
+
+def get_session(hour):
+    sessions = []
+    if hour >= 22 or hour < 7:
+        sessions.append("Sydney")
+    if 0 <= hour < 9:
+        sessions.append("Tokyo")
+    if 7 <= hour < 16:
+        sessions.append("London")
+    if 13 <= hour < 22:
+        sessions.append("NY")
+    if not sessions:
+        return "Other"
+    if len(sessions) == 1:
+        return sessions[0]
+    return "_".join(sessions) + "_Overlap"
+
+# Parse max hold period
+max_hold_raw = globals().get("MAX_HOLD_PERIOD", "999999 hours")
+m = re.search(r"(\\d+)", max_hold_raw)
+max_hold_bars = int(m.group(1)) if m else 999999
+
+# Parse stop loss
+stop_price_distance = 0.0030
+sl_raw = globals().get("STOP_LOSS", "")
+if sl_raw:
+    if "pip" in sl_raw.lower():
+        m = re.search(r"([\\d\\.]+)", sl_raw)
+        if m:
+            stop_price_distance = float(m.group(1)) / pip_multiplier
+    elif "atr" in sl_raw.lower():
+        atr_col = "ATR" if "ATR" in df.columns else ("atr" if "atr" in df.columns else None)
+        if atr_col:
+            m = re.search(r"([\\d\\.]+)", sl_raw)
+            mult = float(m.group(1)) if m else 1.5
+            stop_price_distance = df[atr_col].mean() * mult
+        else:
+            stop_price_distance = 0.0050
+    else:
+        m = re.search(r"([\\d\\.]+)", sl_raw)
+        if m:
+            stop_price_distance = float(m.group(1))
+
+# Parse position sizing
+sizing_factor = 0.1
+ps_raw = globals().get("POSITION_SIZING", "")
+if ps_raw:
+    if ps_raw.lower() == "fixed":
+        sizing_factor = 1.0
+    else:
+        m = re.search(r"([\\d\\.]+)", ps_raw.replace("%", ""))
+        if m:
+            val = float(m.group(1))
+            sizing_factor = val / 100.0 if "%" in ps_raw else val
+        else:
+            sizing_factor = 0.1
+else:
+    sizing_factor = 0.1
+
+FILTERS = globals().get("FILTERS", [])
+TRADING_SESSIONS = globals().get("TRADING_SESSIONS", [])
+
+def passes_filters(row, session):
+    session_parts = session.split("_")
+    if TRADING_SESSIONS:
+        if not any(part in TRADING_SESSIONS for part in session_parts):
+            return False
+    for f in FILTERS:
+        fl = f.lower()
+        if "weekend" in fl and "no" in fl:
+            if row.name.weekday() >= 5:
+                return False
+        if "session" in fl:
+            allowed = [p.strip() for p in f.replace("session:", "").split(",")]
+            if not any(part in allowed for part in session_parts):
+                return False
+    return True
+
+# --- backtest engine ---
 for i in range(1, len(df)):
     row = df.iloc[i]
     prev = df.iloc[i-1]
     signal = row.get("signal", 0)
     price = row["Close"]
     hour = row.name.hour
-    session = session_map.get(hour, "Other")
+    session = get_session(hour)
 
     if position == 0 and signal != 0:
-        position = signal
-        entry_price = price
-        entry_idx = i
-    elif position != 0 and (signal == -position or signal == 0):
-        pnl = (price - entry_price) * position * 10000
-        trades.append({{"pnl": pnl, "session": session, "hold_bars": i - entry_idx}})
-        capital += pnl * 0.1
-        position = 0
+        if passes_filters(row, session):
+            position = signal
+            entry_price = price
+            entry_idx = i
+    elif position != 0:
+        exit_reason = None
+        if i - entry_idx >= max_hold_bars:
+            exit_reason = "max_hold"
+        elif (position == 1 and price <= entry_price - stop_price_distance) or (position == -1 and price >= entry_price + stop_price_distance):
+            exit_reason = "stop_loss"
+        elif signal == -position or signal == 0:
+            exit_reason = "signal"
+
+        if exit_reason:
+            pnl = (price - entry_price) * position * pip_multiplier
+            capital += pnl * sizing_factor
+            trades.append({{"pnl": pnl, "session": session, "hold_bars": i - entry_idx, "exit_equity": capital, "exit_idx": i}})
+            position = 0
 
     equity.append(capital)
 
@@ -70,8 +160,23 @@ else:
     for s in set(t["session"] for t in trades):
         sp = [t["pnl"] for t in trades if t["session"] == s]
         by_session[s] = {{"sharpe": 0, "trades": len(sp)}}
-    is_sharpe = sharpe
-    oos_sharpe = sharpe
+
+    is_cutoff = int(len(trades) * 0.7)
+    is_trades = trades[:is_cutoff]
+    oos_trades = trades[is_cutoff:]
+
+    def calc_subset_sharpe(subset):
+        if len(subset) < 2:
+            return 0
+        eqs = [t["exit_equity"] for t in subset]
+        rets = np.diff(eqs) / eqs[:-1]
+        if np.std(rets) == 0:
+            return 0
+        return (np.mean(rets) / np.std(rets)) * np.sqrt(252 * 24)
+
+    is_sharpe = calc_subset_sharpe(is_trades)
+    oos_sharpe = calc_subset_sharpe(oos_trades)
+
     results = {{"sharpe_ratio": round(sharpe, 2), "max_drawdown_pct": round(max_dd, 2), "win_rate": round(win_rate, 2), "profit_factor": round(pf, 2), "total_trades": len(trades), "avg_hold_hours": round(np.mean([t["hold_bars"] for t in trades]), 2), "gross_pnl_pips": round(gross, 2), "net_pnl_pips_after_costs": round(net, 2), "by_session": by_session, "in_sample_sharpe": round(is_sharpe, 2), "out_of_sample_sharpe": round(oos_sharpe, 2), "equity_curve_data": equity}}
 
 with open("results.json", "w") as f:
