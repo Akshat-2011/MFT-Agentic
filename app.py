@@ -22,6 +22,33 @@ graph = st.session_state.graph
 thread_id = st.session_state.thread_id
 config = {"configurable": {"thread_id": thread_id}}
 
+
+def _resume_and_check_interrupts(decision):
+    """Resume the graph with a user decision and check for next interrupts."""
+    try:
+        for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
+            st.session_state.last_state = event
+        
+        state = graph.get_state(config)
+        interrupts = []
+        for task in state.tasks:
+            for interrupt in task.interrupts:
+                interrupts.append(interrupt.value)
+        
+        if interrupts:
+            st.session_state.interrupt_data = interrupts[0]
+            st.session_state.interrupt_type = interrupts[0]["type"]
+        else:
+            st.session_state.pop("interrupt_type", None)
+        
+        st.rerun()
+    except Exception as e:
+        st.error(f"Pipeline error: {str(e)}")
+        traceback.print_exc()
+        st.session_state.interrupt_type = "error"
+        st.session_state.pipeline_error = str(e)
+
+
 st.title("FX Strategy Generation Engine")
 
 # --- Query Input ---
@@ -69,74 +96,52 @@ if "last_state" in st.session_state:
             st.write(f"**Sources:** {', '.join(plan.get('data_sources_needed', []))}")
             st.write(f"**Hypotheses:** {plan.get('num_hypotheses_requested', 3)}")
 
-# --- Human Gate #1 ---
+# --- Human Gate #1 (Single-select from 3 hypotheses) ---
 if st.session_state.get("interrupt_type") == "gate_1":
     interrupt_data = st.session_state.interrupt_data
-    
-    st.header("Human Gate #1 — Select Hypotheses")
     hypotheses = interrupt_data["hypotheses"]
     
-    selected_indices = []
+    st.header("Human Gate #1 — Select One Hypothesis")
+    
+    # Display all 3 for context
     for idx, h in enumerate(hypotheses):
-        col1, col2 = st.columns([1, 4])
-        with col1:
-            if st.checkbox(f"Select #{idx+1}", key=f"select_{idx}"):
-                selected_indices.append(idx)
-        with col2:
+        with st.container():
             st.subheader(f"{idx+1}. {h['title']}")
             st.write(h['rationale'])
             st.caption(f"Pairs: {', '.join(h['currency_pairs'])} | Horizon: {h['signal_horizon']} | Confidence: {h['confidence']}")
     
+    # Enforce exactly 1 selection
+    selected_idx = st.radio(
+        "Select one hypothesis to develop into a strategy:",
+        options=range(len(hypotheses)),
+        format_func=lambda i: f"Hypothesis #{i+1}: {hypotheses[i]['title']}"
+    )
+    
     notes = st.text_area("Notes / Modifications", key="gate1_notes")
     
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
+    
     with col1:
-        if st.button("Approve Selected", key="approve_selected") and selected_indices:
-            decision = {"approved_indices": selected_indices, "notes": notes}
-            try:
-                for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
-                    st.session_state.last_state = event
-                # Check for next interrupts (e.g., gate 2)
-                state = graph.get_state(config)
-                interrupts = []
-                for task in state.tasks:
-                    for interrupt in task.interrupts:
-                        interrupts.append(interrupt.value)
-                if interrupts:
-                    st.session_state.interrupt_data = interrupts[0]
-                    st.session_state.interrupt_type = interrupts[0]["type"]
-                else:
-                    st.session_state.pop("interrupt_type", None)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Pipeline error: {str(e)}")
-                traceback.print_exc()
-                st.session_state.interrupt_type = "error"
-                st.session_state.pipeline_error = str(e)
+        if st.button("Approve Selected", key="approve_single"):
+            decision = {"approved_indices": [selected_idx], "notes": notes}
+            _resume_and_check_interrupts(decision)
+    
     with col2:
-        if st.button("Reject All & Redirect", key="gate1_reject"):
-            new_query = st.text_input("New Query", key="new_query_input")
-            if new_query and st.button("Submit New Query", key="submit_new"):
-                decision = {"reject": True, "new_direction": new_query, "notes": notes}
-                try:
-                    for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
-                        st.session_state.last_state = event
-                    state = graph.get_state(config)
-                    interrupts = []
-                    for task in state.tasks:
-                        for interrupt in task.interrupts:
-                            interrupts.append(interrupt.value)
-                    if interrupts:
-                        st.session_state.interrupt_data = interrupts[0]
-                        st.session_state.interrupt_type = interrupts[0]["type"]
-                    else:
-                        st.session_state.pop("interrupt_type", None)
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Pipeline error: {str(e)}")
-                    traceback.print_exc()
-                    st.session_state.interrupt_type = "error"
-                    st.session_state.pipeline_error = str(e)
+        if st.button("Reject & Redirect", key="gate1_reject"):
+            st.session_state.show_redirect_input = True
+    
+    with col3:
+        if st.button("Reject & Stop", key="gate1_stop"):
+            decision = {"reject": "stop", "notes": notes}
+            _resume_and_check_interrupts(decision)
+    
+    # Redirect input field (appears after clicking Reject & Redirect)
+    if st.session_state.get("show_redirect_input"):
+        new_query = st.text_input("New Query", key="new_query_input")
+        if new_query and st.button("Submit New Query", key="submit_new"):
+            decision = {"reject": "redirect", "new_direction": new_query, "notes": notes}
+            st.session_state.show_redirect_input = False
+            _resume_and_check_interrupts(decision)
 
 # --- Human Gate #2 (per pipeline) ---
 if st.session_state.get("interrupt_type") == "gate_2":
@@ -169,69 +174,15 @@ if st.session_state.get("interrupt_type") == "gate_2":
     with c1:
         if st.button("Approve for Paper Trading"):
             decision = {"action": "approve", "notes": notes}
-            try:
-                for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
-                    st.session_state.last_state = event
-                state = graph.get_state(config)
-                interrupts = []
-                for task in state.tasks:
-                    for interrupt in task.interrupts:
-                        interrupts.append(interrupt.value)
-                if interrupts:
-                    st.session_state.interrupt_data = interrupts[0]
-                    st.session_state.interrupt_type = interrupts[0]["type"]
-                else:
-                    st.session_state.pop("interrupt_type", None)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Pipeline error: {str(e)}")
-                traceback.print_exc()
-                st.session_state.interrupt_type = "error"
-                st.session_state.pipeline_error = str(e)
+            _resume_and_check_interrupts(decision)
     with c2:
         if st.button("Request Modifications"):
             decision = {"action": "modify", "notes": notes}
-            try:
-                for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
-                    st.session_state.last_state = event
-                state = graph.get_state(config)
-                interrupts = []
-                for task in state.tasks:
-                    for interrupt in task.interrupts:
-                        interrupts.append(interrupt.value)
-                if interrupts:
-                    st.session_state.interrupt_data = interrupts[0]
-                    st.session_state.interrupt_type = interrupts[0]["type"]
-                else:
-                    st.session_state.pop("interrupt_type", None)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Pipeline error: {str(e)}")
-                traceback.print_exc()
-                st.session_state.interrupt_type = "error"
-                st.session_state.pipeline_error = str(e)
+            _resume_and_check_interrupts(decision)
     with c3:
         if st.button("Reject"):
             decision = {"action": "reject", "notes": notes}
-            try:
-                for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
-                    st.session_state.last_state = event
-                state = graph.get_state(config)
-                interrupts = []
-                for task in state.tasks:
-                    for interrupt in task.interrupts:
-                        interrupts.append(interrupt.value)
-                if interrupts:
-                    st.session_state.interrupt_data = interrupts[0]
-                    st.session_state.interrupt_type = interrupts[0]["type"]
-                else:
-                    st.session_state.pop("interrupt_type", None)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Pipeline error: {str(e)}")
-                traceback.print_exc()
-                st.session_state.interrupt_type = "error"
-                st.session_state.pipeline_error = str(e)
+            _resume_and_check_interrupts(decision)
 
 # --- Final Output ---
 if "last_state" in st.session_state:

@@ -99,7 +99,22 @@ class StrategyState(TypedDict):
     approved_hypothesis_indices: list[int]
     human_notes_gate1: str
     
-    # Parallel pipelines
+    # Gate control
+    pipeline_stopped: bool
+    
+    # Pipeline execution (single hypothesis)
+    hypothesis: dict
+    attempt: int
+    strategy_versions: list[dict]
+    critique_history: list[dict]
+    current_strategy_spec: dict
+    current_backtest_results: dict
+    backtest_code: str
+    backtest_error: str
+    loop_exit_reason: str
+    human_decision_gate2: str
+    human_notes_gate2: str
+    strategy_card: str
     pipeline_results: Annotated[list[dict], operator.add]
     
     # Final output

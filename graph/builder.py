@@ -1,6 +1,6 @@
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import interrupt, Send
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import interrupt
 from core.state import StrategyState
 
 def build_graph():
@@ -8,10 +8,12 @@ def build_graph():
     from agents.data_router import data_router_node
     from agents.source_parser import source_parser_node
     from agents.research import research_node
-    from graph.subgraph import build_pipeline_subgraph
+    from agents.strategy_designer import strategy_designer_node
+    from agents.backtest import backtest_node
+    from agents.risk_critic import risk_critic_node
+    from agents.strategy_card import strategy_card_node
     
-    pipeline_subgraph = build_pipeline_subgraph()
-    
+    # --- Gate 1 ---
     def human_gate_1(state: StrategyState):
         decision = interrupt({
             "type": "gate_1",
@@ -19,65 +21,142 @@ def build_graph():
             "research_plan": state["research_plan"],
         })
         
-        if decision.get("reject"):
+        # Explicit stop: end pipeline with no output
+        if decision.get("reject") == "stop":
+            return {
+                "approved_hypothesis_indices": [],
+                "human_notes_gate1": decision.get("notes", ""),
+                "pipeline_stopped": True,
+            }
+        
+        # Redirect: loop back to research with new query
+        if decision.get("reject") == "redirect":
             return {
                 "raw_query": decision["new_direction"],
                 "approved_hypothesis_indices": [],
                 "human_notes_gate1": decision.get("notes", ""),
+                "pipeline_stopped": False,
             }
         
+        # Approval: proceed with selected hypothesis
         indices = decision.get("approved_indices", [])
         notes = decision.get("notes", "")
         
         return {
             "approved_hypothesis_indices": indices,
             "human_notes_gate1": notes,
+            "pipeline_stopped": False,
         }
     
     def route_after_gate1(state: StrategyState):
         """Route after human gate 1: redirect, pipeline, or end."""
-        if state.get("approved_hypothesis_indices") == []:
-            # Check if user provided a new direction (reject + redirect)
-            if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
-                return "research"
+        if state.get("pipeline_stopped"):
             return END
-        return "prepare_pipeline"
+        if state.get("approved_hypothesis_indices"):
+            return "prepare_pipeline_data"
+        # Redirect: raw_query was changed by rejection
+        if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
+            return "research"
+        return END
     
-    def prepare_pipeline(state: StrategyState):
-        """Pass-through node before spawning parallel pipelines."""
-        return {}
+    # --- Pipeline initialization ---
+    def prepare_pipeline_data(state: StrategyState):
+        """Extract approved hypothesis and initialize pipeline fields."""
+        idx = state["approved_hypothesis_indices"][0]
+        hyp = state["candidate_hypotheses"][idx]
+        return {
+            "hypothesis": hyp,
+            "attempt": 0,
+            "strategy_versions": [],
+            "critique_history": [],
+            "current_strategy_spec": {},
+            "current_backtest_results": {},
+            "backtest_code": "",
+            "backtest_error": "",
+            "loop_exit_reason": "",
+            "human_decision_gate2": "",
+            "human_notes_gate2": "",
+            "strategy_card": "",
+            "pipeline_results": [],
+        }
     
-    def spawn_pipelines(state: StrategyState):
-        """Send each approved hypothesis to its own pipeline subgraph."""
-        sends = []
-        for idx in state["approved_hypothesis_indices"]:
-            hyp = state["candidate_hypotheses"][idx]
-            sends.append(Send("pipeline", {
-                "hypothesis": hyp,
-                "human_notes_gate1": state.get("human_notes_gate1", ""),
-                "attempt": 0,
-                "strategy_versions": [],
-                "critique_history": [],
-                "current_strategy_spec": {},
-                "current_backtest_results": {},
-                "backtest_code": "",
-                "backtest_error": "",
-                "loop_exit_reason": "",
-                "human_decision_gate2": "",
-                "human_notes_gate2": "",
-                "strategy_card": "",
-                "pipeline_results": [],
-            }))
-        return sends
+    # --- Reflexion loop routing ---
+    def should_continue_after_critic(state: StrategyState) -> str:
+        critique = state["critique_history"][-1] if state["critique_history"] else None
+        attempt = state["attempt"]
+        
+        if not critique:
+            return "human_gate_2"
+        
+        verdict = critique["verdict"]
+        
+        if verdict in ("PASS", "CONDITIONAL"):
+            return "human_gate_2"
+        
+        if attempt >= 3:
+            return "human_gate_2"
+        
+        if len(state["critique_history"]) >= 2:
+            prev_issues = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+            curr_issues = {i["issue"] for i in critique.get("specific_issues", [])}
+            if prev_issues == curr_issues and len(curr_issues) > 0:
+                return "human_gate_2"
+        
+        return "strategy_designer"
     
-    def aggregate_results(state: StrategyState):
-        """Collect results from parallel pipelines into final strategy cards."""
+    # --- Gate 2 ---
+    def human_gate_2(state: StrategyState):
+        critique = state["critique_history"][-1] if state["critique_history"] else {}
+        verdict = critique.get("verdict", "UNKNOWN")
+        attempt = state["attempt"]
+        
+        if verdict in ("PASS", "CONDITIONAL"):
+            exit_reason = verdict.lower()
+        elif attempt >= 3:
+            exit_reason = "max_attempts"
+        else:
+            if len(state["critique_history"]) >= 2:
+                prev = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+                curr = {i["issue"] for i in critique.get("specific_issues", [])}
+                exit_reason = "stuck" if prev == curr else "fail"
+            else:
+                exit_reason = "fail"
+        
+        decision = interrupt({
+            "type": "gate_2",
+            "strategy": state["current_strategy_spec"],
+            "results": state["current_backtest_results"],
+            "critique": critique,
+            "exit_reason": exit_reason,
+            "iteration_history": list(zip(
+                state["strategy_versions"],
+                state["critique_history"]
+            )),
+        })
+        return {
+            "human_decision_gate2": decision["action"],
+            "human_notes_gate2": decision.get("notes", ""),
+            "loop_exit_reason": exit_reason,
+        }
+    
+    def route_after_gate2(state: StrategyState):
+        action = state.get("human_decision_gate2", "")
+        if action == "approve":
+            return "strategy_card_writer"
+        if action == "modify":
+            return "strategy_designer"
+        return END
+    
+    # --- Finalize ---
+    def finalize(state: StrategyState):
+        """Extract strategy cards from pipeline results."""
         cards = []
         for result in state.get("pipeline_results", []):
             if result.get("strategy_card"):
                 cards.append(result["strategy_card"])
         return {"final_strategy_cards": cards}
     
+    # --- Build graph ---
     builder = StateGraph(StrategyState)
     
     builder.add_node("planner", planner_node)
@@ -85,9 +164,13 @@ def build_graph():
     builder.add_node("source_parser", source_parser_node)
     builder.add_node("research", research_node)
     builder.add_node("human_gate_1", human_gate_1)
-    builder.add_node("prepare_pipeline", prepare_pipeline)
-    builder.add_node("pipeline", pipeline_subgraph)
-    builder.add_node("aggregate", aggregate_results)
+    builder.add_node("prepare_pipeline_data", prepare_pipeline_data)
+    builder.add_node("strategy_designer", strategy_designer_node)
+    builder.add_node("backtest", backtest_node)
+    builder.add_node("risk_critic", risk_critic_node)
+    builder.add_node("human_gate_2", human_gate_2)
+    builder.add_node("strategy_card_writer", strategy_card_node)
+    builder.add_node("finalize", finalize)
     
     builder.add_edge(START, "planner")
     builder.add_edge("planner", "data_router")
@@ -96,14 +179,23 @@ def build_graph():
     builder.add_edge("research", "human_gate_1")
     builder.add_conditional_edges("human_gate_1", route_after_gate1, {
         "research": "research",
-        "prepare_pipeline": "prepare_pipeline",
+        "prepare_pipeline_data": "prepare_pipeline_data",
         END: END,
     })
-    builder.add_conditional_edges("prepare_pipeline", spawn_pipelines, {
-        "pipeline": "pipeline",
+    builder.add_edge("prepare_pipeline_data", "strategy_designer")
+    builder.add_edge("strategy_designer", "backtest")
+    builder.add_edge("backtest", "risk_critic")
+    builder.add_conditional_edges("risk_critic", should_continue_after_critic, {
+        "human_gate_2": "human_gate_2",
+        "strategy_designer": "strategy_designer",
     })
-    builder.add_edge("pipeline", "aggregate")
-    builder.add_edge("aggregate", END)
+    builder.add_conditional_edges("human_gate_2", route_after_gate2, {
+        "strategy_card_writer": "strategy_card_writer",
+        "strategy_designer": "strategy_designer",
+        END: END,
+    })
+    builder.add_edge("strategy_card_writer", "finalize")
+    builder.add_edge("finalize", END)
     
-    checkpointer = SqliteSaver.from_conn_string("checkpoints.db")
+    checkpointer = MemorySaver()
     return builder.compile(checkpointer=checkpointer)

@@ -1,5 +1,5 @@
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.memory   import MemorySaver
 from typing_extensions import TypedDict
 
 class PipelineState(TypedDict):
@@ -104,5 +104,6 @@ def build_pipeline_subgraph():
     })
     builder.add_edge("strategy_card_writer", END)
     
-    checkpointer = SqliteSaver.from_conn_string("checkpoints.db")
+    checkpointer = MemorySaver()
+
     return builder.compile(checkpointer=checkpointer)
