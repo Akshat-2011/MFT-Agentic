@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Extend the FX Strategy Engine with a Planner Agent, parallel Source Parsers, multi-approval Human Gate #1, and parallel strategy pipelines — all wired into an updated Streamlit UI.
+**Goal:** Extend the FX Strategy Engine with a Planner Agent, parallel Source Parsers, single-select Human Gate #1, and one inlined strategy pipeline — all wired into an updated Streamlit UI.
 
-**Architecture:** Natural language query → Planner parses to structured `ResearchPlan` → parallel tool calls + source parsing (5 concurrent parsers) → Research Agent generates ranked hypotheses → multi-select Gate #1 → `Send` spawns parallel subgraphs per approved hypothesis → each subgraph runs Strategy Designer → Backtest → Risk Critic → (reflexion loop) → Gate #2 → Strategy Card Writer → final output is a list of strategy cards.
+**Architecture:** Natural language query → Planner parses to structured `ResearchPlan` → parallel tool calls + source parsing (5 concurrent parsers) → Research Agent generates 3 ranked hypotheses → single-select Gate #1 (pick 1 of 3) → inlined pipeline nodes run Strategy Designer → Backtest → Risk Critic → (reflexion loop) → Gate #2 → Strategy Card Writer → final output is a single strategy card.
+
+**Phase 2 (future):** Multi-hypothesis approval, parallel `Send` subgraphs, and multiple strategy cards.
 
 **Tech Stack:** Python 3.12, LangGraph 0.2.x, `langchain-openai` (OpenRouter), Streamlit, yfinance, pandas, Pydantic v2, python-dotenv.
 
@@ -21,17 +23,18 @@
 - `backtest_runner/sandbox.py` — subprocess executor with timeout
 
 **To be created/modified:**
-- `core/state.py` — extend schema for multi-pipeline support
+- `core/state.py` — extend schema for single-pipeline execution
 - `agents/planner.py` — NEW: parses natural language query
+- `agents/data_router.py` — NEW: routes to relevant data tools
 - `agents/source_parser.py` — NEW: 5 lightweight parsers
-- `agents/research.py` — NEW: consumes parsed sources, generates hypotheses
+- `agents/research.py` — NEW: consumes parsed sources, generates 3 hypotheses
 - `agents/strategy_designer.py` — NEW: converts hypothesis to spec
 - `agents/backtest.py` — NEW: generates signal code, runs sandbox
 - `agents/risk_critic.py` — NEW: evaluates backtest results
 - `agents/strategy_card.py` — NEW: generates markdown strategy card
-- `graph/builder.py` — NEW: StateGraph with parallel `Send` subgraphs
-- `graph/subgraph.py` — NEW: isolated strategy pipeline subgraph
-- `app.py` — NEW: Streamlit UI with planner preview + multi-approval + parallel progress
+- `graph/builder.py` — NEW: StateGraph with inlined pipeline nodes
+- `graph/subgraph.py` — Kept for Phase 2 (currently unused)
+- `app.py` — NEW: Streamlit UI with planner preview + single-select Gate #1 + helper function
 - `prompts/` — NEW: 7 prompt files
 
 ---
@@ -41,7 +44,7 @@
 **Files:**
 - Modify: `core/state.py`
 
-**Goal:** Extend the state schema to support Planner output, parsed sources, multi-approved hypotheses, and parallel pipeline results.
+**Goal:** Extend the state schema to support Planner output, parsed sources, single-approved hypothesis, and inlined pipeline execution.
 
 ### Task 1.1: Extend state schema
 
@@ -86,14 +89,32 @@ class StrategyState(TypedDict):
     raw_query: str
     research_plan: dict
     
+    # Data routing
+    data_request: dict
+    
     # Research phase
     parsed_sources: list[dict]
     candidate_hypotheses: list[dict]
     approved_hypothesis_indices: list[int]
     human_notes_gate1: str
     
-    # Parallel pipelines
-    pipeline_results: list[dict]
+    # Gate control
+    pipeline_stopped: bool
+    
+    # Pipeline execution (single hypothesis, inlined)
+    hypothesis: dict
+    attempt: int
+    strategy_versions: list[dict]
+    critique_history: list[dict]
+    current_strategy_spec: dict
+    current_backtest_results: dict
+    backtest_code: str
+    backtest_error: str
+    loop_exit_reason: str
+    human_decision_gate2: str
+    human_notes_gate2: str
+    strategy_card: str
+    pipeline_results: Annotated[list[dict], operator.add]
     
     # Final output
     final_strategy_cards: list[str]
@@ -104,7 +125,7 @@ class StrategyState(TypedDict):
 Run:
 ```powershell
 $env:PYTHONPATH = "C:\Users\Akshat\Desktop\MFT-Agentic;C:\Users\Akshat\Desktop\MFT-Agentic\.venv\Lib\site-packages"
-python -c "from core.state import StrategyState, ResearchPlan, PipelineResult, Hypothesis; print('OK')"
+python -c "from core.state import StrategyState, ResearchPlan, PipelineResult, Hypothesis, StrategySpec, BacktestResults, Critique; print('OK')"
 ```
 Expected: `OK`
 
@@ -581,10 +602,12 @@ Expected: Prints 2 candidate hypotheses. May require API key.
 
 ---
 
-## Phase 6: Strategy Pipeline Subgraph
+## Phase 6: Strategy Pipeline Subgraph (Kept for Phase 2)
+
+> **Note:** In Phase 1, all pipeline nodes are inlined into the main graph (`graph/builder.py`). The subgraph file is kept for future Phase 2 multi-hypothesis parallel execution.
 
 **Files:**
-- Create: `graph/subgraph.py`
+- Create: `graph/subgraph.py` (unused in Phase 1, reserved for Phase 2)
 
 ### Task 6.1: Write isolated strategy pipeline subgraph
 
@@ -968,23 +991,25 @@ Write the Strategy Card."""
 **Files:**
 - Create: `graph/builder.py`
 
-### Task 8.1: Build main graph with parallel Send
+### Task 8.1: Build main graph with inlined pipeline nodes
 
 - [ ] **Step 1: Write `graph/builder.py`**
 
 ```python
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.types import interrupt, Command, Send
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import interrupt
 from core.state import StrategyState
 
 def build_graph():
     from agents.planner import planner_node
+    from agents.data_router import data_router_node
     from agents.source_parser import source_parser_node
     from agents.research import research_node
-    from graph.subgraph import build_pipeline_subgraph
-    
-    pipeline_subgraph = build_pipeline_subgraph()
+    from agents.strategy_designer import strategy_designer_node
+    from agents.backtest import backtest_node
+    from agents.risk_critic import risk_critic_node
+    from agents.strategy_card import strategy_card_node
     
     def human_gate_1(state: StrategyState):
         decision = interrupt({
@@ -993,63 +1018,131 @@ def build_graph():
             "research_plan": state["research_plan"],
         })
         
-        if decision.get("reject"):
+        # Explicit stop: end pipeline with no output
+        if decision.get("reject") == "stop":
+            return {
+                "approved_hypothesis_indices": [],
+                "human_notes_gate1": decision.get("notes", ""),
+                "pipeline_stopped": True,
+            }
+        
+        # Redirect: loop back to research with new query
+        if decision.get("reject") == "redirect":
             return {
                 "raw_query": decision["new_direction"],
                 "approved_hypothesis_indices": [],
                 "human_notes_gate1": decision.get("notes", ""),
+                "pipeline_stopped": False,
             }
         
+        # Approval: proceed with selected hypothesis
         indices = decision.get("approved_indices", [])
         notes = decision.get("notes", "")
-        
-        # Initialize pipeline_results for each approved hypothesis
-        pipeline_results = []
-        for idx in indices:
-            hyp = state["candidate_hypotheses"][idx]
-            pipeline_results.append({
-                "hypothesis": hyp,
-                "approved": False,
-                "strategy_spec": {},
-                "backtest_results": {},
-                "critique_history": [],
-                "strategy_card": "",
-                "backtest_code": "",
-                "backtest_error": "",
-                "loop_exit_reason": "",
-                "attempt": 0,
-                "strategy_versions": [],
-            })
         
         return {
             "approved_hypothesis_indices": indices,
             "human_notes_gate1": notes,
-            "pipeline_results": pipeline_results,
+            "pipeline_stopped": False,
         }
     
-    def spawn_pipelines(state: StrategyState):
-        """Send each approved hypothesis to its own pipeline subgraph."""
-        sends = []
-        for i, result in enumerate(state["pipeline_results"]):
-            sends.append(Send("pipeline", {
-                "hypothesis": result["hypothesis"],
-                "human_notes_gate1": state.get("human_notes_gate1", ""),
-                "attempt": 0,
-                "strategy_versions": [],
-                "critique_history": [],
-                "current_strategy_spec": {},
-                "current_backtest_results": {},
-                "backtest_code": "",
-                "backtest_error": "",
-                "loop_exit_reason": "",
-                "human_decision_gate2": "",
-                "human_notes_gate2": "",
-                "strategy_card": "",
-            }))
-        return sends
+    def route_after_gate1(state: StrategyState):
+        """Route after human gate 1: redirect, pipeline, or end."""
+        if state.get("pipeline_stopped"):
+            return END
+        if state.get("approved_hypothesis_indices"):
+            return "prepare_pipeline_data"
+        # Redirect: raw_query was changed by rejection
+        if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
+            return "research"
+        return END
     
-    def aggregate_results(state: StrategyState):
-        """Collect results from parallel pipelines into final strategy cards."""
+    def prepare_pipeline_data(state: StrategyState):
+        """Extract approved hypothesis and initialize pipeline fields."""
+        idx = state["approved_hypothesis_indices"][0]
+        hyp = state["candidate_hypotheses"][idx]
+        return {
+            "hypothesis": hyp,
+            "attempt": 0,
+            "strategy_versions": [],
+            "critique_history": [],
+            "current_strategy_spec": {},
+            "current_backtest_results": {},
+            "backtest_code": "",
+            "backtest_error": "",
+            "loop_exit_reason": "",
+            "human_decision_gate2": "",
+            "human_notes_gate2": "",
+            "strategy_card": "",
+            "pipeline_results": [],
+        }
+    
+    def should_continue_after_critic(state: StrategyState) -> str:
+        critique = state["critique_history"][-1] if state["critique_history"] else None
+        attempt = state["attempt"]
+        
+        if not critique:
+            return "human_gate_2"
+        
+        verdict = critique["verdict"]
+        
+        if verdict in ("PASS", "CONDITIONAL"):
+            return "human_gate_2"
+        
+        if attempt >= 3:
+            return "human_gate_2"
+        
+        if len(state["critique_history"]) >= 2:
+            prev_issues = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+            curr_issues = {i["issue"] for i in critique.get("specific_issues", [])}
+            if prev_issues == curr_issues and len(curr_issues) > 0:
+                return "human_gate_2"
+        
+        return "strategy_designer"
+    
+    def human_gate_2(state: StrategyState):
+        critique = state["critique_history"][-1] if state["critique_history"] else {}
+        verdict = critique.get("verdict", "UNKNOWN")
+        attempt = state["attempt"]
+        
+        if verdict in ("PASS", "CONDITIONAL"):
+            exit_reason = verdict.lower()
+        elif attempt >= 3:
+            exit_reason = "max_attempts"
+        else:
+            if len(state["critique_history"]) >= 2:
+                prev = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+                curr = {i["issue"] for i in critique.get("specific_issues", [])}
+                exit_reason = "stuck" if prev == curr else "fail"
+            else:
+                exit_reason = "fail"
+        
+        decision = interrupt({
+            "type": "gate_2",
+            "strategy": state["current_strategy_spec"],
+            "results": state["current_backtest_results"],
+            "critique": critique,
+            "exit_reason": exit_reason,
+            "iteration_history": list(zip(
+                state["strategy_versions"],
+                state["critique_history"]
+            )),
+        })
+        return {
+            "human_decision_gate2": decision["action"],
+            "human_notes_gate2": decision.get("notes", ""),
+            "loop_exit_reason": exit_reason,
+        }
+    
+    def route_after_gate2(state: StrategyState):
+        action = state.get("human_decision_gate2", "")
+        if action == "approve":
+            return "strategy_card_writer"
+        if action == "modify":
+            return "strategy_designer"
+        return END
+    
+    def finalize(state: StrategyState):
+        """Extract strategy cards from pipeline results."""
         cards = []
         for result in state.get("pipeline_results", []):
             if result.get("strategy_card"):
@@ -1059,25 +1152,44 @@ def build_graph():
     builder = StateGraph(StrategyState)
     
     builder.add_node("planner", planner_node)
+    builder.add_node("data_router", data_router_node)
     builder.add_node("source_parser", source_parser_node)
     builder.add_node("research", research_node)
     builder.add_node("human_gate_1", human_gate_1)
-    builder.add_node("pipeline", pipeline_subgraph)
-    builder.add_node("aggregate", aggregate_results)
+    builder.add_node("prepare_pipeline_data", prepare_pipeline_data)
+    builder.add_node("strategy_designer", strategy_designer_node)
+    builder.add_node("backtest", backtest_node)
+    builder.add_node("risk_critic", risk_critic_node)
+    builder.add_node("human_gate_2", human_gate_2)
+    builder.add_node("strategy_card_writer", strategy_card_node)
+    builder.add_node("finalize", finalize)
     
     builder.add_edge(START, "planner")
-    builder.add_edge("planner", "source_parser")
+    builder.add_edge("planner", "data_router")
+    builder.add_edge("data_router", "source_parser")
     builder.add_edge("source_parser", "research")
     builder.add_edge("research", "human_gate_1")
-    builder.add_conditional_edges("human_gate_1", lambda s: "research" if s.get("approved_hypothesis_indices") == [] and s.get("raw_query") != s.get("research_plan", {}).get("theme", "") else ("pipeline" if s.get("approved_hypothesis_indices") else END), {
+    builder.add_conditional_edges("human_gate_1", route_after_gate1, {
         "research": "research",
-        "pipeline": "pipeline",
+        "prepare_pipeline_data": "prepare_pipeline_data",
         END: END,
     })
-    builder.add_edge("pipeline", "aggregate")
-    builder.add_edge("aggregate", END)
+    builder.add_edge("prepare_pipeline_data", "strategy_designer")
+    builder.add_edge("strategy_designer", "backtest")
+    builder.add_edge("backtest", "risk_critic")
+    builder.add_conditional_edges("risk_critic", should_continue_after_critic, {
+        "human_gate_2": "human_gate_2",
+        "strategy_designer": "strategy_designer",
+    })
+    builder.add_conditional_edges("human_gate_2", route_after_gate2, {
+        "strategy_card_writer": "strategy_card_writer",
+        "strategy_designer": "strategy_designer",
+        END: END,
+    })
+    builder.add_edge("strategy_card_writer", "finalize")
+    builder.add_edge("finalize", END)
     
-    checkpointer = InMemorySaver()
+    checkpointer = MemorySaver()
     return builder.compile(checkpointer=checkpointer)
 ```
 
@@ -1089,6 +1201,12 @@ $env:PYTHONPATH = "C:\Users\Akshat\Desktop\MFT-Agentic;C:\Users\Akshat\Desktop\M
 python -c "from graph.builder import build_graph; g = build_graph(); print('Graph compiled:', type(g))"
 ```
 Expected: `Graph compiled: <class 'langgraph.graph.state.CompiledStateGraph'>`
+
+Also verify app import:
+```powershell
+python -c "import app; print('App import: OK')"
+```
+Expected: `App import: OK` (Streamlit warnings are expected in bare mode)
 
 ---
 
@@ -1106,17 +1224,52 @@ import streamlit as st
 import uuid
 from graph.builder import build_graph
 from langgraph.types import Command
+import traceback
 
 st.set_page_config(page_title="FX Strategy Engine", layout="wide")
 
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())
 if "graph" not in st.session_state:
-    st.session_state.graph = build_graph()
+    try:
+        st.session_state.graph = build_graph()
+    except Exception as e:
+        st.error(f"Pipeline error: {str(e)}")
+        traceback.print_exc()
+        st.session_state.interrupt_type = "error"
+        st.session_state.pipeline_error = str(e)
+        st.session_state.graph = None
 
 graph = st.session_state.graph
 thread_id = st.session_state.thread_id
 config = {"configurable": {"thread_id": thread_id}}
+
+
+def _resume_and_check_interrupts(decision):
+    """Resume the graph with a user decision and check for next interrupts."""
+    try:
+        for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
+            st.session_state.last_state = event
+        
+        state = graph.get_state(config)
+        interrupts = []
+        for task in state.tasks:
+            for interrupt in task.interrupts:
+                interrupts.append(interrupt.value)
+        
+        if interrupts:
+            st.session_state.interrupt_data = interrupts[0]
+            st.session_state.interrupt_type = interrupts[0]["type"]
+        else:
+            st.session_state.pop("interrupt_type", None)
+        
+        st.rerun()
+    except Exception as e:
+        st.error(f"Pipeline error: {str(e)}")
+        traceback.print_exc()
+        st.session_state.interrupt_type = "error"
+        st.session_state.pipeline_error = str(e)
+
 
 st.title("FX Strategy Generation Engine")
 
@@ -1127,22 +1280,30 @@ raw_query = st.text_area(
     height=80,
 )
 
-# --- Planner Preview (shown after first run) ---
+# --- Run Pipeline Button ---
 if st.button("Run Pipeline"):
     st.session_state.running = True
     st.session_state.raw_query = raw_query
     for key in ["interrupt_data", "interrupt_type", "last_state", "final_cards"]:
         st.session_state.pop(key, None)
     
-    # Run up to first interrupt (planner + research + gate 1)
-    for event in graph.stream({"raw_query": raw_query}, config, stream_mode="values"):
-        st.session_state.last_state = event
-    
-    state = graph.get_state(config)
-    if state.tasks and state.tasks[0].interrupts:
-        interrupt_data = state.tasks[0].interrupts[0].value
-        st.session_state.interrupt_data = interrupt_data
-        st.session_state.interrupt_type = interrupt_data["type"]
+    try:
+        for event in graph.stream({"raw_query": raw_query}, config, stream_mode="values"):
+            st.session_state.last_state = event
+        
+        state = graph.get_state(config)
+        interrupts = []
+        for task in state.tasks:
+            for interrupt in task.interrupts:
+                interrupts.append(interrupt.value)
+        if interrupts:
+            st.session_state.interrupt_data = interrupts[0]
+            st.session_state.interrupt_type = interrupts[0]["type"]
+    except Exception as e:
+        st.error(f"Pipeline error: {str(e)}")
+        traceback.print_exc()
+        st.session_state.interrupt_type = "error"
+        st.session_state.pipeline_error = str(e)
 
 # --- Planner Preview ---
 if "last_state" in st.session_state:
@@ -1155,41 +1316,49 @@ if "last_state" in st.session_state:
             st.write(f"**Sources:** {', '.join(plan.get('data_sources_needed', []))}")
             st.write(f"**Hypotheses:** {plan.get('num_hypotheses_requested', 3)}")
 
-# --- Human Gate #1 ---
+# --- Human Gate #1 (Single-select from 3 hypotheses) ---
 if st.session_state.get("interrupt_type") == "gate_1":
     interrupt_data = st.session_state.interrupt_data
-    
-    st.header("Human Gate #1 — Select Hypotheses")
     hypotheses = interrupt_data["hypotheses"]
     
-    selected_indices = []
+    st.header("Human Gate #1 — Select One Hypothesis")
+    
     for idx, h in enumerate(hypotheses):
-        col1, col2 = st.columns([1, 4])
-        with col1:
-            if st.checkbox(f"Select #{idx+1}", key=f"select_{idx}"):
-                selected_indices.append(idx)
-        with col2:
+        with st.container():
             st.subheader(f"{idx+1}. {h['title']}")
             st.write(h['rationale'])
             st.caption(f"Pairs: {', '.join(h['currency_pairs'])} | Horizon: {h['signal_horizon']} | Confidence: {h['confidence']}")
     
+    selected_idx = st.radio(
+        "Select one hypothesis to develop into a strategy:",
+        options=range(len(hypotheses)),
+        format_func=lambda i: f"Hypothesis #{i+1}: {hypotheses[i]['title']}"
+    )
+    
     notes = st.text_area("Notes / Modifications", key="gate1_notes")
     
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
+    
     with col1:
-        if st.button("Approve Selected", key="approve_selected") and selected_indices:
-            decision = {"approved_indices": selected_indices, "notes": notes}
-            graph.invoke(Command(resume=decision), config)
-            st.session_state.pop("interrupt_type")
-            st.rerun()
+        if st.button("Approve Selected", key="approve_single"):
+            decision = {"approved_indices": [selected_idx], "notes": notes}
+            _resume_and_check_interrupts(decision)
+    
     with col2:
-        if st.button("Reject All & Redirect", key="gate1_reject"):
-            new_query = st.text_input("New Query", key="new_query_input")
-            if new_query and st.button("Submit New Query", key="submit_new"):
-                decision = {"reject": True, "new_direction": new_query, "notes": notes}
-                graph.invoke(Command(resume=decision), config)
-                st.session_state.pop("interrupt_type")
-                st.rerun()
+        if st.button("Reject & Redirect", key="gate1_reject"):
+            st.session_state.show_redirect_input = True
+    
+    with col3:
+        if st.button("Reject & Stop", key="gate1_stop"):
+            decision = {"reject": "stop", "notes": notes}
+            _resume_and_check_interrupts(decision)
+    
+    if st.session_state.get("show_redirect_input"):
+        new_query = st.text_input("New Query", key="new_query_input")
+        if new_query and st.button("Submit New Query", key="submit_new"):
+            decision = {"reject": "redirect", "new_direction": new_query, "notes": notes}
+            st.session_state.show_redirect_input = False
+            _resume_and_check_interrupts(decision)
 
 # --- Human Gate #2 (per pipeline) ---
 if st.session_state.get("interrupt_type") == "gate_2":
@@ -1222,21 +1391,15 @@ if st.session_state.get("interrupt_type") == "gate_2":
     with c1:
         if st.button("Approve for Paper Trading"):
             decision = {"action": "approve", "notes": notes}
-            graph.invoke(Command(resume=decision), config)
-            st.session_state.pop("interrupt_type")
-            st.rerun()
+            _resume_and_check_interrupts(decision)
     with c2:
         if st.button("Request Modifications"):
             decision = {"action": "modify", "notes": notes}
-            graph.invoke(Command(resume=decision), config)
-            st.session_state.pop("interrupt_type")
-            st.rerun()
+            _resume_and_check_interrupts(decision)
     with c3:
         if st.button("Reject"):
             decision = {"action": "reject", "notes": notes}
-            graph.invoke(Command(resume=decision), config)
-            st.session_state.pop("interrupt_type")
-            st.rerun()
+            _resume_and_check_interrupts(decision)
 
 # --- Final Output ---
 if "last_state" in st.session_state:
@@ -1247,6 +1410,14 @@ if "last_state" in st.session_state:
         for i, card in enumerate(cards, 1):
             with st.expander(f"Strategy {i}", expanded=True):
                 st.markdown(card)
+
+# --- Error Display ---
+if st.session_state.get("interrupt_type") == "error":
+    st.error(f"Pipeline failed: {st.session_state.get('pipeline_error', 'Unknown error')}")
+    if st.button("Clear Error & Restart"):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
 ```
 
 ---
@@ -1325,14 +1496,15 @@ Expected: All 5 tests pass.
 - Planner Agent: Task 3.1 ✓
 - Source Parsers (parallel): Task 4.1 ✓
 - Research Agent with compressed input: Task 5.1 ✓
-- Multi-approval Gate #1: Task 8.1 (human_gate_1 uses checkbox logic in UI) ✓
-- Parallel strategy pipelines via Send: Task 8.1 (spawn_pipelines) + Task 6.1 (subgraph) ✓
-- Isolated pipeline state: Task 6.1 (PipelineState TypedDict) ✓
-- Reflexion loop inside each pipeline: Task 6.1 (conditional edges) ✓
-- Human Gate #2 per pipeline: Task 6.1 (human_gate_2 in subgraph) ✓
+- Single-select Gate #1 (radio buttons, 1 of 3): Task 8.1 (human_gate_1) + Task 9.1 (radio UI) ✓
+- Explicit Reject & Stop path: Task 8.1 (pipeline_stopped flag) + Task 9.1 (Reject & Stop button) ✓
+- Inlined strategy pipeline (no Send/subgraph): Task 8.1 (direct edges to designer/backtest/critic) ✓
+- Reflexion loop: Task 8.1 (conditional edges between risk_critic and strategy_designer) ✓
+- Human Gate #2: Task 8.1 (human_gate_2 in main graph) ✓
 - Strategy Card Writer: Task 7.4 ✓
 - Planner preview in UI: Task 9.1 (expander) ✓
 - Context overflow solved via source parsers: Task 4.1 ✓
+- `_resume_and_check_interrupts()` helper: Task 9.1 ✓
 
 **2. Placeholder scan:**
 - No "TBD", "TODO", or "implement later" found.
@@ -1350,7 +1522,7 @@ Expected: All 5 tests pass.
 
 ## Execution Handoff
 
-**Plan complete and saved to `docs/superpowers/plans/2026-05-15-fx-strategy-engine-v2.md`.**
+**Plan complete and saved to `.opencode/plans/2026-05-15-fx-strategy-engine-v2.md`.**
 
 **Two execution options:**
 
