@@ -1,8 +1,8 @@
 # FX Strategy Generation Engine — System Architecture
 
-**Version:** 2.0  
+**Version:** 2.1  
 **Last Updated:** 2026-05-16  
-**Status:** All phases complete (1–10)
+**Status:** Phase 1 complete — Single hypothesis, inlined pipeline, radio-select Gate #1
 
 ---
 
@@ -12,7 +12,7 @@ An agentic pipeline that generates, backtests, and refines FX trading strategies
 
 The human only sees strategies that have already survived multiple rounds of automated critique and self-correction. The PM controls two critical decisions: *which idea is worth testing*, and *whether the result is worth trading*.
 
-**Key capability:** Multiple hypotheses can be approved in parallel, each spawning an isolated pipeline that runs concurrently.
+**Key capability:** Generates 3 ranked hypotheses but enforces single selection at Gate #1, focusing all resources on one high-conviction idea.
 
 ---
 
@@ -21,10 +21,10 @@ The human only sees strategies that have already survived multiple rounds of aut
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              STREAMLIT UI (app.py)                           │
-│  Query Input → Planner Preview → Gate #1 → Gate #2 → Strategy Cards         │
+│  Query Input → Planner Preview → Gate #1 → Gate #2 → Strategy Card          │
 └─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
+                                     │
+                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         MAIN GRAPH (graph/builder.py)                        │
 │                                                                              │
@@ -33,47 +33,34 @@ The human only sees strategies that have already survived multiple rounds of aut
 │                                                                 ▼             │
 │                                                    ┌─────────────────────┐   │
 │                                                    │  route_after_gate1  │   │
-│                                                    │  (reject → loop back)│   │
+│                                                    │  (stop → END)        │   │
+│                                                    │  (redirect → research)│  │
+│                                                    │  (approve → pipeline) │   │
 │                                                    └─────────────────────┘   │
 │                                                                 │             │
 │                                                                 ▼             │
-│                                                    prepare_pipeline           │
+│                                                    prepare_pipeline_data      │
 │                                                                 │             │
 │                                                                 ▼             │
-│                             ┌──────────────────────────────────────┐        │
-│                             │   spawn_pipelines (parallel Send)    │        │
-│                             │   One subgraph per approved hypothesis│        │
-│                             └──────────────────────────────────────┘        │
-│                                    │                                        │
-│                    ┌───────────────┼───────────────┐                        │
-│                    ▼               ▼               ▼                        │
-│            ┌──────────┐   ┌──────────┐   ┌──────────┐                      │
-│            │ Pipeline │   │ Pipeline │   │ Pipeline │                      │
-│            │    #1    │   │    #2    │   │    #N    │                      │
-│            └────┬─────┘   └────┬─────┘   └────┬─────┘                      │
-│                 │              │              │                             │
-│                 └──────────────┼──────────────┘                             │
-│                                ▼                                            │
-│                           aggregate → END                                   │
+│         ┌─────────────────────────────────────────────────────────────────┐   │
+│         │              INLINED PIPELINE (single hypothesis)              │   │
+│         │                                                               │   │
+│         │   strategy_designer → backtest → risk_critic ──┐               │   │
+│         │                                              │               │   │
+│         │   ┌──────────────────────────────────────────┘               │   │
+│         │   │  FAIL + attempts < 3 → loop back to strategy_designer  │   │
+│         │   │  PASS / CONDITIONAL / max attempts → human_gate_2        │   │
+│         │   ▼                                                        │   │
+│         │   human_gate_2 ──┬── approve → strategy_card_writer → finalize│   │
+│         │                  ├── modify  → strategy_designer (loop back)│   │
+│         │                  └── reject  → END                          │   │
+│         │                                                               │   │
+│         └─────────────────────────────────────────────────────────────────┘   │
+│                                                                 │             │
+│                                                                 ▼             │
+│                                                              finalize → END  │
 │                                                                              │
-│   Checkpointer: SqliteSaver ("checkpoints.db")                               │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    PIPELINE SUBGRAPH (graph/subgraph.py)                     │
-│                                                                              │
-│   START → strategy_designer → backtest → risk_critic ──┐                  │
-│                                                          │                  │
-│                    ┌─────────────────────────────────────┘                  │
-│                    │  FAIL + attempts < 3 → loop back                        │
-│                    │  PASS / CONDITIONAL / max attempts → exit               │
-│                    ▼                                                         │
-│            human_gate_2 ──┬── approve → strategy_card_writer → END         │
-│                           ├── modify  → strategy_designer (loop back)       │
-│                           └── reject  → END                                 │
-│                                                                              │
-│   Checkpointer: SqliteSaver ("checkpoints.db")                               │
+│   Checkpointer: MemorySaver (in-memory, resets on restart)                    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -107,24 +94,24 @@ The human only sees strategies that have already survived multiple rounds of aut
 | 2 | **Data Router** | `research_plan` | `data_request` (structured) | Deterministic: extracts currencies from `target_pairs`, maps to FX tickers / FRED series / COT codes |
 | 3 | **Source Parser** | `research_plan` + `data_request` | `parsed_sources` | Fetches 5 data sources in parallel using dynamically determined parameters, compresses each with lightweight LLM |
 | 4 | **Research** | `parsed_sources` + `research_plan` | `candidate_hypotheses` | Generates 3 ranked hypotheses with validation |
-| 5 | **Human Gate #1** | `candidate_hypotheses` | `approved_hypothesis_indices` | Multi-select approval or reject + redirect |
+| 5 | **Human Gate #1** | `candidate_hypotheses` (3) | `approved_hypothesis_indices` (exactly 1) | Radio select 1 of 3, Approve / Reject & Redirect / Reject & Stop |
 
-### 4.2 Pipeline Phase (Parallel, Per-Hypothesis)
+### 4.2 Pipeline Phase (Single, Sequential)
 
-Each approved hypothesis spawns an isolated subgraph:
+The one approved hypothesis runs through the inlined pipeline nodes:
 
 | Step | Agent | Input | Output | Key Behavior |
 |---|---|---|---|---|
-| 5 | **Strategy Designer** | `hypothesis` + `human_notes` + `critique_history` | `current_strategy_spec` | Converts hypothesis to executable strategy JSON |
-| 6 | **Backtest** | `current_strategy_spec` | `current_backtest_results` + `backtest_code` | Generates signal code, runs in sandbox, retries once on failure |
-| 7 | **Risk Critic** | `spec` + `results` + `error` + `critique_history` | `critique_history` (appended) | 7 ordered checks, structured critique JSON |
-| 8 | **Reflexion Loop** | `critique_history` | routing decision | Max 3 attempts, stuck loop detection, max-hold / stop-loss enforced |
-| 9 | **Human Gate #2** | `strategy` + `results` + `critique` + `history` | `human_decision_gate2` | Approve / Modify / Reject |
-| 10 | **Strategy Card Writer** | All pipeline state | `strategy_card` (markdown) | Production-ready documentation |
+| 6 | **Strategy Designer** | `hypothesis` + `human_notes` + `critique_history` | `current_strategy_spec` | Converts hypothesis to executable strategy JSON |
+| 7 | **Backtest** | `current_strategy_spec` | `current_backtest_results` + `backtest_code` | Generates signal code, runs in sandbox, retries once on failure |
+| 8 | **Risk Critic** | `spec` + `results` + `error` + `critique_history` | `critique_history` (appended) | 7 ordered checks, structured critique JSON |
+| 9 | **Reflexion Loop** | `critique_history` | routing decision | Max 3 attempts, stuck loop detection, max-hold / stop-loss enforced |
+| 10 | **Human Gate #2** | `strategy` + `results` + `critique` + `history` | `human_decision_gate2` | Approve / Modify / Reject |
+| 11 | **Strategy Card Writer** | All pipeline state | `strategy_card` (markdown) | Production-ready documentation |
 
-### 4.3 Aggregation Phase
+### 4.3 Finalization Phase
 
-All pipeline results are collected via `operator.add` on `pipeline_results`. The `aggregate` node extracts `strategy_card` strings into `final_strategy_cards` for UI rendering.
+The `finalize` node extracts `strategy_card` from `pipeline_results` into `final_strategy_cards` for UI rendering. With a single pipeline, this produces exactly one card.
 
 ---
 
@@ -134,10 +121,8 @@ All pipeline results are collected via `operator.add` on `pipeline_results`. The
 
 ```python
 class StrategyState(TypedDict):
-    # Input
+    # Query & planning
     raw_query: str
-    
-    # Planning
     research_plan: dict              # ResearchPlan model_dump()
     
     # Data routing
@@ -146,22 +131,14 @@ class StrategyState(TypedDict):
     # Research phase
     parsed_sources: list[dict]
     candidate_hypotheses: list[dict] # Hypothesis model_dump() × 3
-    approved_hypothesis_indices: list[int]
+    approved_hypothesis_indices: list[int]  # Exactly 1 index
     human_notes_gate1: str
     
-    # Parallel pipelines (aggregated via operator.add)
-    pipeline_results: Annotated[list[dict], operator.add]
+    # Gate control
+    pipeline_stopped: bool           # True if user rejected with "Stop"
     
-    # Final output
-    final_strategy_cards: list[str]
-```
-
-### 5.2 Pipeline Subgraph State (`PipelineState` — `TypedDict`)
-
-```python
-class PipelineState(TypedDict):
-    hypothesis: dict
-    human_notes_gate1: str
+    # Pipeline execution (single hypothesis, inlined)
+    hypothesis: dict                 # Approved hypothesis
     attempt: int                     # 1, 2, 3
     strategy_versions: list[dict]    # Full spec per attempt
     critique_history: list[dict]     # Structured critique per attempt
@@ -173,8 +150,15 @@ class PipelineState(TypedDict):
     human_decision_gate2: str        # approve | modify | reject
     human_notes_gate2: str
     strategy_card: str
-    pipeline_results: list[dict]
+    pipeline_results: Annotated[list[dict], operator.add]
+    
+    # Final output
+    final_strategy_cards: list[str]
 ```
+
+### 5.2 Pipeline Subgraph State (Phase 2 — `graph/subgraph.py`)
+
+> **Note:** `PipelineState` and `graph/subgraph.py` exist for future Phase 2 parallel multi-hypothesis execution but are **unused in Phase 1**. All pipeline fields are now directly in `StrategyState`.
 
 ### 5.3 Pydantic Validation Models
 
@@ -285,18 +269,20 @@ class PipelineState(TypedDict):
 **UI:** Three strategy cards displayed with:
 - Title and rationale
 - Currency pairs, horizon, confidence
-- Multi-select checkboxes
+- Radio buttons (enforce exactly 1 selection)
 - Notes / modifications text area
 
 **Actions:**
-- **Approve Selected** — One or more hypotheses proceed to parallel pipelines
-- **Reject All & Redirect** — Provide new query, loops back to `research` node
+- **Approve Selected** — The one selected hypothesis proceeds to the pipeline
+- **Reject & Redirect** — Provide new query, loops back to `research` node
+- **Reject & Stop** — Explicitly end the pipeline with no output
 
 **State updates:**
-- `approved_hypothesis_indices` — list of selected indices
+- `approved_hypothesis_indices` — list containing exactly 1 selected index
 - `human_notes_gate1` — free-text notes
+- `pipeline_stopped` — True if user chose "Reject & Stop"
 
-### 7.2 Gate #2 — Strategy Approval (`graph/subgraph.py`)
+### 7.2 Gate #2 — Strategy Approval (`graph/builder.py`)
 
 **Trigger:** After reflexion loop exits (PASS, CONDITIONAL, max attempts, or stuck loop).
 
@@ -385,36 +371,33 @@ The template (`backtest_runner/template.py`) provides:
 
 ---
 
-## 10. Parallel Pipeline Design
+## 10. Pipeline Design (Phase 1: Single, Inlined)
 
-**Why parallel:** A portfolio manager may want to test multiple hypotheses simultaneously rather than sequentially.
+**Why single:** Phase 1 focuses on depth over breadth — one thoroughly vetted strategy is more valuable than three shallow ones.
 
 **How it works:**
-1. Gate #1 allows multi-select approval of hypotheses
-2. `spawn_pipelines()` creates one `Send()` per approved index
-3. Each `Send()` initializes an isolated `PipelineState` with the hypothesis
-4. All pipeline subgraphs run concurrently
-5. `operator.add` on `pipeline_results` collects outputs
-6. `aggregate_results()` extracts strategy cards for UI display
+1. Gate #1 enforces exactly 1 hypothesis selection via radio buttons
+2. `prepare_pipeline_data()` initializes pipeline fields in `StrategyState`
+3. Pipeline nodes (designer → backtest → critic → gate_2 → card_writer) are inlined directly in the main graph
+4. `operator.add` on `pipeline_results` collects the single result
+5. `finalize()` extracts strategy card for UI display
 
-**Isolation:** Each pipeline has its own:
-- `attempt` counter
-- `strategy_versions` history
-- `critique_history`
-- `current_strategy_spec` and `current_backtest_results`
+**Phase 2 (future):** Multi-hypothesis approval, parallel `Send` subgraphs, and multiple strategy cards.
 
 ---
 
 ## 11. Checkpointer & State Persistence
 
-**Implementation:** `SqliteSaver.from_conn_string("checkpoints.db")`
+**Implementation:** `MemorySaver()` (in-memory)
 
-**Why:** `InMemorySaver` loses all state on process restart. SQLite persistence ensures:
-- Graph state survives Streamlit app restarts
-- Human can resume from an interrupt after refresh
-- Multiple users can have isolated threads (via `thread_id`)
+**Why in-memory for Phase 1:** Simpler setup, sufficient for demo and development. `MemorySaver` is ephemeral — state resets on process restart.
 
-**File:** `checkpoints.db` (ignored in `.gitignore`)
+**Future (Phase 2):** `SqliteSaver` or PostgresSaver for:
+- Graph state surviving Streamlit app restarts
+- Human resuming from interrupts after refresh
+- Multiple users with isolated threads (via `thread_id`)
+
+**Note:** `graph/subgraph.py` still contains `MemorySaver` as well (both main graph and subgraph use in-memory checkpointers in Phase 1).
 
 ---
 
@@ -494,8 +477,8 @@ MFT-Agentic/
 │   └── strategy_card.py          # Markdown card generation
 ├── graph/
 │   ├── __init__.py
-│   ├── builder.py                # Main StateGraph with parallel Send
-│   └── subgraph.py               # Isolated pipeline subgraph
+│   ├── builder.py                # Main StateGraph with inlined pipeline nodes
+│   └── subgraph.py               # Isolated pipeline subgraph (Phase 2, unused)
 ├── backtest_runner/
 │   ├── __init__.py
 │   ├── template.py               # Fixed backtest scaffold
@@ -548,13 +531,19 @@ LLMs generate plausible but broken pandas code when given full freedom. A fixed 
 ### 16.4 Why max 3 reflexion attempts?
 Empirically, if a strategy spec hasn't improved after 3 rewrites, the hypothesis itself is flawed — not the spec. Escalating to the human at that point is the correct behavior.
 
-### 16.5 Why parallel pipelines?
-A PM may want to compare multiple hypotheses side-by-side. Rather than forcing sequential execution, each approved hypothesis gets its own isolated pipeline with full state isolation.
+### 16.5 Why single pipeline in Phase 1?
+Phase 1 prioritizes depth over breadth. A single thoroughly vetted strategy with a tight reflexion loop produces higher-quality output than multiple shallow strategies. Radio-button enforcement at Gate #1 ensures focus on the best idea. Parallel multi-hypothesis execution is deferred to Phase 2.
 
-### 16.6 Why SqliteSaver instead of InMemorySaver?
-Streamlit apps restart frequently (on code changes, user refreshes). In-memory state loss would force users to restart from scratch. SQLite persistence allows resuming from interrupts.
+### 16.6 Why MemorySaver instead of SqliteSaver?
+Phase 1 is optimized for development velocity. `MemorySaver` requires zero setup (no SQLite file, no migrations). For production deployments where users need to resume interrupts across browser refreshes, `SqliteSaver` or `PostgresSaver` should replace it.
 
-### 16.7 Why a deterministic data router instead of an LLM?
+### 16.7 Why radio buttons (exactly 1) instead of checkboxes (multi-select)?
+Multi-select encourages "approving everything to see what works," which dilutes focus and wastes compute. Enforcing exactly 1 selection forces the PM to make a conviction decision. The rejected hypotheses still provide context — the PM sees all 3 before choosing.
+
+### 16.8 Why `_resume_and_check_interrupts()` helper in `app.py`?
+The stream resume pattern (invoke `Command(resume=...)`, consume events, check next interrupts, update session state, rerun) was duplicated across 6+ UI action handlers. Extracting it to a single helper eliminated ~60 lines of duplicated try/except boilerplate and prevents drift when the pattern needs to change.
+
+### 16.9 Why a deterministic data router instead of an LLM?
 We considered using an LLM to dynamically select FRED series and COT codes, but rejected it because:
 1. **Speed:** Deterministic routing adds ~0ms latency vs ~1–2s for an LLM call
 2. **Reliability:** No risk of hallucinating invalid FRED series codes
@@ -590,7 +579,14 @@ All other items from the original technical debt list have been resolved in comm
 
 ## 19. Next Steps
 
-1. **End-to-end testing:** Run Streamlit app with real query, walk through both gates
+### Phase 1 (Current)
+1. **End-to-end testing:** Run Streamlit app with real query, walk through both gates (Approve, Reject & Redirect, Reject & Stop)
 2. **Prompt evaluation:** Run `evals/run_evals.py` to compare prompt variants
-3. **Demo preparation:** Record walkthrough showing full pipeline flow
+3. **Demo preparation:** Record walkthrough showing single-hypothesis pipeline flow
 4. **COT data hardening:** Add fallback parsing or API-based COT source
+
+### Phase 2 (Future)
+1. **Multi-hypothesis approval:** Allow checkboxes (multi-select) at Gate #1
+2. **Parallel pipelines:** Reintroduce `Send` + `graph/subgraph.py` for concurrent execution
+3. **Persistent checkpointer:** Replace `MemorySaver` with `SqliteSaver` or `PostgresSaver`
+4. **Multi-card output:** Aggregate and display multiple strategy cards side-by-side
