@@ -20,6 +20,8 @@ CRITICAL RULES:
 - Every hypothesis must be backtestable with hourly OHLCV data from yfinance
 - Do NOT suggest strategies requiring tick data, order book data, or real-time news feeds
 - Focus on EUR/USD, GBP/USD, USD/JPY — the most liquid pairs with best yfinance data
+- Every hypothesis MUST be supported by recent price behaviour. Do NOT propose mean-reversion on a pair that has been trending strongly for months. Do NOT propose momentum on a range-bound pair.
+- Before proposing a hypothesis, mentally check: "If I backtested this exact idea on the last 3 months of hourly data, would it produce a positive Sharpe ratio?" If the answer is no, discard the idea and propose something else.
 - Be specific about entry/exit logic direction
 - Respect the user's risk constraints and session preferences from the research plan
 - If target_pairs is specified, only generate hypotheses for those pairs

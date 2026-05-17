@@ -37,16 +37,16 @@ def should_continue_after_critic(state: StrategyState) -> str:
         logger.info("Router | Critic -> human_gate_2 (verdict=%s)", verdict)
         return "human_gate_2"
 
-    if attempt >= 3:
-        logger.info("Router | Critic -> human_gate_2 (max_attempts=%d)", attempt)
-        return "human_gate_2"
-
     if len(state["critique_history"]) >= 2:
         prev_issues = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
         curr_issues = {i["issue"] for i in critique.get("specific_issues", [])}
         if prev_issues == curr_issues and len(curr_issues) > 0:
             logger.info("Router | Critic -> human_gate_2 (stuck loop)")
             return "human_gate_2"
+
+    if attempt >= 3:
+        logger.info("Router | Critic -> human_gate_2 (max_attempts=%d)", attempt)
+        return "human_gate_2"
 
     logger.info("Router | Critic -> strategy_designer (attempt=%d)", attempt)
     return "strategy_designer"
@@ -69,6 +69,7 @@ def build_graph():
     from agents.data_router import data_router_node
     from agents.source_parser import source_parser_node
     from agents.research import research_node
+    from agents.hypothesis_validator import hypothesis_validator_node
     from agents.strategy_designer import strategy_designer_node
     from agents.backtest import backtest_node
     from agents.risk_critic import risk_critic_node
@@ -193,6 +194,7 @@ def build_graph():
     builder.add_node("data_router", data_router_node)
     builder.add_node("source_parser", source_parser_node)
     builder.add_node("research", research_node)
+    builder.add_node("hypothesis_validator", hypothesis_validator_node)
     builder.add_node("human_gate_1", human_gate_1)
     builder.add_node("prepare_pipeline_data", prepare_pipeline_data)
     builder.add_node("strategy_designer", strategy_designer_node)
@@ -206,7 +208,8 @@ def build_graph():
     builder.add_edge("planner", "data_router")
     builder.add_edge("data_router", "source_parser")
     builder.add_edge("source_parser", "research")
-    builder.add_edge("research", "human_gate_1")
+    builder.add_edge("research", "hypothesis_validator")
+    builder.add_edge("hypothesis_validator", "human_gate_1")
     builder.add_conditional_edges("human_gate_1", route_after_gate1, {
         "research": "research",
         "prepare_pipeline_data": "prepare_pipeline_data",

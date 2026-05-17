@@ -43,6 +43,8 @@ class Hypothesis(BaseModel):
     currency_pairs: list[str]
     signal_horizon: str
     confidence: float = Field(ge=0.0, le=1.0)
+    data_support_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    validation_notes: str = Field(default="")
 
 class StrategySpec(BaseModel):
     name: str

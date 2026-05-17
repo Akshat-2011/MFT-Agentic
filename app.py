@@ -146,10 +146,30 @@ if st.session_state.get("interrupt_type") == "gate_1":
     
     # Display all 3 for context
     for idx, h in enumerate(hypotheses):
+        score = h.get("data_support_score", 0.0)
+        notes = h.get("validation_notes", "")
+        
         with st.container():
-            st.subheader(f"{idx+1}. {h['title']}")
+            cols = st.columns([0.1, 0.9])
+            with cols[0]:
+                if score >= 0.5:
+                    st.success(f"{score:.2f}")
+                elif score >= 0.3:
+                    st.warning(f"{score:.2f}")
+                else:
+                    st.error(f"{score:.2f}")
+            with cols[1]:
+                st.subheader(f"{idx+1}. {h['title']}")
             st.write(h['rationale'])
             st.caption(f"Pairs: {', '.join(h['currency_pairs'])} | Horizon: {h['signal_horizon']} | Confidence: {h['confidence']}")
+            if notes:
+                st.info(f"Data check: {notes}")
+            if score < 0.3:
+                st.error("⚠️ Weak data support — this hypothesis contradicts recent price behaviour. Proceed with caution.")
+    
+    scores = [h.get("data_support_score", 0.0) for h in hypotheses]
+    if all(s < 0.3 for s in scores):
+        st.error("⚠️ **Warning:** None of these hypotheses have strong data support. The price data contradicts all proposed edges. Rejecting all and trying a different query is recommended.")
     
     # Enforce exactly 1 selection
     selected_idx = st.radio(
