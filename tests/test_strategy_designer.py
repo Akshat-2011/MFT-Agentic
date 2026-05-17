@@ -9,7 +9,11 @@ if str(project_root) not in sys.path:
 
 import pytest
 from core.state import StrategySpec
-from agents.strategy_designer import strategy_designer_node
+from agents.strategy_designer import (
+    strategy_designer_node,
+    _infer_trading_hours,
+    _backfill_strategy_spec,
+)
 
 
 @pytest.mark.timeout(60)
@@ -121,6 +125,103 @@ def test_strategy_designer_cannot_fix_documentation():
         "cannot_fix path is hard to trigger reliably with a live LLM; "
         "documented as a known testing limitation"
     )
+
+
+class TestInferTradingHours:
+    def test_tokyo(self):
+        assert _infer_trading_hours(["Tokyo"]) == ["00:00-09:00"]
+
+    def test_london(self):
+        assert _infer_trading_hours(["London"]) == ["07:00-16:00"]
+
+    def test_ny(self):
+        assert _infer_trading_hours(["NY"]) == ["13:00-22:00"]
+        assert _infer_trading_hours(["New York"]) == ["13:00-22:00"]
+
+    def test_multiple_sessions(self):
+        hours = _infer_trading_hours(["London", "NY"])
+        assert "07:00-16:00" in hours
+        assert "13:00-22:00" in hours
+
+    def test_unknown_session_fallback(self):
+        assert _infer_trading_hours(["Mars Trading Session"]) == ["00:00-23:59"]
+
+    def test_empty_sessions(self):
+        assert _infer_trading_hours([]) == ["00:00-23:59"]
+
+
+class TestBackfillStrategySpec:
+    def test_backfills_trading_hours_utc(self):
+        parsed = {
+            "name": "Test",
+            "pair": "EURUSD",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "stop_loss": "20 pips",
+            "position_sizing": "fixed",
+            "trading_sessions": ["London"],
+            "lookback_window": "20 bars",
+            "max_hold_period": "4 hours",
+            "filters": [],
+        }
+        result = _backfill_strategy_spec(parsed)
+        assert result["trading_hours_utc"] == ["07:00-16:00"]
+
+    def test_backfills_multiple_missing_fields(self):
+        parsed = {
+            "name": "Test",
+            "pair": "EURUSD",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "trading_sessions": ["NY"],
+        }
+        result = _backfill_strategy_spec(parsed)
+        assert result["trading_hours_utc"] == ["13:00-22:00"]
+        assert result["lookback_window"] == "30 bars"
+        assert result["max_hold_period"] == "8 hours"
+        assert result["stop_loss"] == "30 pips"
+        assert result["position_sizing"] == "fixed"
+        assert result["filters"] == []
+
+    def test_preserves_existing_fields(self):
+        parsed = {
+            "name": "Test",
+            "pair": "EURUSD",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "stop_loss": "50 pips",
+            "position_sizing": "risk_parity",
+            "trading_sessions": ["London"],
+            "trading_hours_utc": ["08:00-12:00"],
+            "lookback_window": "50 bars",
+            "max_hold_period": "12 hours",
+            "filters": ["cooldown_4h"],
+        }
+        result = _backfill_strategy_spec(parsed)
+        assert result["trading_hours_utc"] == ["08:00-12:00"]
+        assert result["lookback_window"] == "50 bars"
+        assert result["max_hold_period"] == "12 hours"
+        assert result["stop_loss"] == "50 pips"
+        assert result["position_sizing"] == "risk_parity"
+        assert result["filters"] == ["cooldown_4h"]
+
+    def test_validates_after_backfill(self):
+        from core.state import StrategySpec
+        parsed = {
+            "name": "Test",
+            "pair": "EURUSD",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "trading_sessions": ["London"],
+        }
+        result = _backfill_strategy_spec(parsed)
+        # Should not raise
+        spec = StrategySpec(**result)
+        assert spec.trading_hours_utc == ["07:00-16:00"]
 
 
 if __name__ == "__main__":

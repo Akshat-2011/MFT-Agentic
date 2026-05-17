@@ -7,6 +7,68 @@ from core.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+# --- Fallback defaults for missing required fields ---
+
+_SESSION_HOURS: dict[str, str] = {
+    "tokyo": "00:00-09:00",
+    "london": "07:00-16:00",
+    "ny": "13:00-22:00",
+    "new york": "13:00-22:00",
+    "ny-london overlap": "13:00-16:00",
+    "asian": "00:00-09:00",
+    "european": "07:00-16:00",
+    "american": "13:00-22:00",
+}
+
+_DEFAULT_LOOKBACK = "30 bars"
+_DEFAULT_MAX_HOLD = "8 hours"
+_DEFAULT_STOP_LOSS = "30 pips"
+_DEFAULT_POSITION_SIZING = "fixed"
+
+
+def _infer_trading_hours(trading_sessions: list[str]) -> list[str]:
+    """Map session names to UTC hour ranges."""
+    if not trading_sessions:
+        return ["00:00-23:59"]  # 24h fallback
+
+    hours = []
+    seen = set()
+    for session in trading_sessions:
+        key = session.lower().strip()
+        if key in _SESSION_HOURS and key not in seen:
+            hours.append(_SESSION_HOURS[key])
+            seen.add(key)
+
+    return hours if hours else ["00:00-23:59"]
+
+
+def _backfill_strategy_spec(parsed: dict) -> dict:
+    """Inject sensible defaults for any missing required fields before validation."""
+    spec = dict(parsed)
+
+    # trading_hours_utc is the most common omission under LLM pressure
+    if not spec.get("trading_hours_utc"):
+        sessions = spec.get("trading_sessions", [])
+        spec["trading_hours_utc"] = _infer_trading_hours(sessions)
+        logger.info("Backfilled trading_hours_utc=%s from sessions=%s", spec["trading_hours_utc"], sessions)
+
+    if not spec.get("lookback_window"):
+        spec["lookback_window"] = _DEFAULT_LOOKBACK
+
+    if not spec.get("max_hold_period"):
+        spec["max_hold_period"] = _DEFAULT_MAX_HOLD
+
+    if not spec.get("stop_loss"):
+        spec["stop_loss"] = _DEFAULT_STOP_LOSS
+
+    if not spec.get("position_sizing"):
+        spec["position_sizing"] = _DEFAULT_POSITION_SIZING
+
+    if "filters" not in spec:
+        spec["filters"] = []
+
+    return spec
+
 def build_critique_context(critique_history: list[dict]) -> str:
     if not critique_history:
         return "No prior critiques. This is the first attempt."
@@ -85,6 +147,7 @@ Generate the strategy specification JSON."""
             "attempt": attempt,
         }
 
+    parsed = _backfill_strategy_spec(parsed)
     validated = StrategySpec(**parsed)
     spec_dict = validated.model_dump()
 
