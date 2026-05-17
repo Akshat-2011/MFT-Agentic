@@ -41,7 +41,7 @@ TEST_SUITES = [
 ]
 
 PROVIDERS = [
-    "inclusionai/ring-2.6-1t:free",
+    "openrouter/owl-alpha",
     "google/gemini-2.5-pro-exp-03-25:free",
     "deepseek/deepseek-chat-v3-0324:free",
 ]

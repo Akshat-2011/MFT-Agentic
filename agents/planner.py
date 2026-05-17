@@ -1,6 +1,6 @@
 import json
 from core.state import ResearchPlan
-from core.llm import get_llm
+from core.llm import get_llm, strip_markdown_fences
 
 def planner_node(state: dict) -> dict:
     """Parses natural language query into structured ResearchPlan."""
@@ -15,7 +15,7 @@ def planner_node(state: dict) -> dict:
         {"role": "user", "content": f"User query: {raw_query}"},
     ])
     
-    parsed = json.loads(response.content)
+    parsed = json.loads(strip_markdown_fences(response.content))
     plan = ResearchPlan(**parsed)
     
     return {"research_plan": plan.model_dump()}

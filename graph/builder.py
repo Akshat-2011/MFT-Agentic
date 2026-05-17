@@ -3,6 +3,52 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import interrupt
 from core.state import StrategyState
 
+
+def route_after_gate1(state: StrategyState):
+    """Route after human gate 1: redirect, pipeline, or end."""
+    if state.get("pipeline_stopped"):
+        return END
+    if state.get("approved_hypothesis_indices"):
+        return "prepare_pipeline_data"
+    # Redirect: raw_query was changed by rejection
+    if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
+        return "research"
+    return END
+
+
+def should_continue_after_critic(state: StrategyState) -> str:
+    critique = state["critique_history"][-1] if state["critique_history"] else None
+    attempt = state["attempt"]
+    
+    if not critique:
+        return "human_gate_2"
+    
+    verdict = critique["verdict"]
+    
+    if verdict in ("PASS", "CONDITIONAL"):
+        return "human_gate_2"
+    
+    if attempt >= 3:
+        return "human_gate_2"
+    
+    if len(state["critique_history"]) >= 2:
+        prev_issues = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+        curr_issues = {i["issue"] for i in critique.get("specific_issues", [])}
+        if prev_issues == curr_issues and len(curr_issues) > 0:
+            return "human_gate_2"
+    
+    return "strategy_designer"
+
+
+def route_after_gate2(state: StrategyState):
+    action = state.get("human_decision_gate2", "")
+    if action == "approve":
+        return "strategy_card_writer"
+    if action == "modify":
+        return "strategy_designer"
+    return END
+
+
 def build_graph():
     from agents.planner import planner_node
     from agents.data_router import data_router_node
@@ -48,17 +94,6 @@ def build_graph():
             "pipeline_stopped": False,
         }
     
-    def route_after_gate1(state: StrategyState):
-        """Route after human gate 1: redirect, pipeline, or end."""
-        if state.get("pipeline_stopped"):
-            return END
-        if state.get("approved_hypothesis_indices"):
-            return "prepare_pipeline_data"
-        # Redirect: raw_query was changed by rejection
-        if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
-            return "research"
-        return END
-    
     # --- Pipeline initialization ---
     def prepare_pipeline_data(state: StrategyState):
         """Extract approved hypothesis and initialize pipeline fields."""
@@ -79,30 +114,6 @@ def build_graph():
             "strategy_card": "",
             "pipeline_results": [],
         }
-    
-    # --- Reflexion loop routing ---
-    def should_continue_after_critic(state: StrategyState) -> str:
-        critique = state["critique_history"][-1] if state["critique_history"] else None
-        attempt = state["attempt"]
-        
-        if not critique:
-            return "human_gate_2"
-        
-        verdict = critique["verdict"]
-        
-        if verdict in ("PASS", "CONDITIONAL"):
-            return "human_gate_2"
-        
-        if attempt >= 3:
-            return "human_gate_2"
-        
-        if len(state["critique_history"]) >= 2:
-            prev_issues = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
-            curr_issues = {i["issue"] for i in critique.get("specific_issues", [])}
-            if prev_issues == curr_issues and len(curr_issues) > 0:
-                return "human_gate_2"
-        
-        return "strategy_designer"
     
     # --- Gate 2 ---
     def human_gate_2(state: StrategyState):
@@ -138,14 +149,6 @@ def build_graph():
             "human_notes_gate2": decision.get("notes", ""),
             "loop_exit_reason": exit_reason,
         }
-    
-    def route_after_gate2(state: StrategyState):
-        action = state.get("human_decision_gate2", "")
-        if action == "approve":
-            return "strategy_card_writer"
-        if action == "modify":
-            return "strategy_designer"
-        return END
     
     # --- Finalize ---
     def finalize(state: StrategyState):

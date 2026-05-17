@@ -1,6 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
-from core.llm import get_llm
+from core.llm import get_llm, strip_markdown_fences
 from tools.tavily_search import search_macro_context
 from tools.arxiv_search import search_fx_papers
 from tools.fx_data import get_recent_fx_summary, get_vix_summary
@@ -29,7 +29,7 @@ Extract relevant facts as JSON."""
         {"role": "user", "content": prompt},
     ])
 
-    parsed = json.loads(response.content)
+    parsed = json.loads(strip_markdown_fences(response.content))
     parsed["source_type"] = source_type
     return parsed
 

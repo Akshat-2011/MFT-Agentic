@@ -3,7 +3,7 @@ import tempfile
 import os
 from pathlib import Path
 
-def run_backtest(code: str, timeout: int = 30) -> dict:
+def run_backtest(code: str, timeout: int = 60) -> dict:
     with tempfile.TemporaryDirectory() as tmpdir:
         script_path = Path(tmpdir) / "backtest.py"
         result_path = Path(tmpdir) / "results.json"

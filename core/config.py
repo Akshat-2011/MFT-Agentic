@@ -9,7 +9,7 @@ TAVILY_API_KEY = os.environ["TAVILY_API_KEY"]
 BACKTEST_TIMEOUT = 30
 MAX_REFLEXION_ATTEMPTS = 3
 SPREAD_COST_PIPS = 0.5
-DEFAULT_MODEL = "inclusionai/ring-2.6-1t:free"
+DEFAULT_MODEL = "openrouter/owl-alpha"
 
 # LangSmith Configuration
 LANGSMITH_API_KEY = os.environ.get("LANGSMITH_API_KEY", "")

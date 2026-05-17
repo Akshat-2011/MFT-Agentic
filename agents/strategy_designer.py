@@ -1,6 +1,6 @@
 import json
 from core.state import StrategySpec
-from core.llm import get_llm
+from core.llm import get_llm, strip_markdown_fences
 from langsmith import traceable
 
 def build_critique_context(critique_history: list[dict]) -> str:
@@ -51,7 +51,7 @@ Generate the strategy specification JSON."""
         {"role": "user", "content": prompt},
     ])
     
-    parsed = json.loads(response.content)
+    parsed = json.loads(strip_markdown_fences(response.content))
     
     if parsed.get("cannot_fix"):
         return {
