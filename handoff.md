@@ -2,17 +2,21 @@
 
 **Date:** 2026-05-16
 **Branch:** master
-**Last Commit:** `04d6913` — Phase 6-10: Complete strategy pipeline subgraph, backtest agent, strategy card, main graph with parallel Send, Streamlit UI, and integration tests
+**Last Commit:** `4069368` — docs: update system_architecture.md to reflect Phase 1 single-hypothesis design
 
 ---
 
 ## What Was Completed
 
-### Phase 1: State Schema Updates (v2 Multi-Pipeline Support)
+### Phase 1: State Schema Updates (v2 Single-Pipeline Support)
 - [x] `core/state.py` — Extended schema:
-  - `ResearchPlan` model (theme, pairs, horizon, risk constraints, sources, num hypotheses)
-  - `PipelineResult` model (isolated pipeline state: hypothesis, spec, backtest, critique, card)
-  - `StrategyState` TypedDict for parallel pipelines, multi-approval Gate #1, aggregated output
+  - `ResearchPlan` model (theme, pairs, horizon, risk constraints, sources, num hypotheses = 3)
+  - `PipelineResult` model (encapsulated pipeline outcome)
+  - `StrategyState` TypedDict with single-pipeline execution fields:
+    - `pipeline_stopped: bool` — explicit stop signal for Reject & Stop
+    - `hypothesis`, `attempt`, `strategy_versions`, `critique_history`
+    - `current_strategy_spec`, `current_backtest_results`, `backtest_code`, `backtest_error`
+    - `loop_exit_reason`, `human_decision_gate2`, `human_notes_gate2`, `strategy_card`
   - `Hypothesis`, `StrategySpec`, `BacktestResults`, `Critique`, `CritiqueIssue` models
 
 ### Phase 2: Prompt Files (7 Base + 4 Variants)
@@ -49,11 +53,13 @@
 - [x] `agents/research.py` — Consumes parsed sources → ranked candidate hypotheses
   - Validates each hypothesis against `Hypothesis` Pydantic model
 
-### Phase 6: Pipeline Subgraph
+### Phase 6: Pipeline Subgraph (Phase 2 — Kept for Future)
 - [x] `graph/subgraph.py` — Isolated strategy pipeline (`PipelineState` TypedDict):
+  - **Unused in Phase 1** — all pipeline nodes are inlined into main graph
+  - Preserved for Phase 2 parallel multi-hypothesis execution
   - Nodes: `strategy_designer` → `backtest` → `risk_critic` → `human_gate_2` → `strategy_card_writer`
-  - Reflexion loop: max 3 attempts, stuck loop detection (same issues across consecutive critiques), rolling critique summary
-  - Gate #2 interrupt: presents strategy spec, backtest results, critique, iteration history; supports approve / modify / reject
+  - Reflexion loop: max 3 attempts, stuck loop detection, rolling critique summary
+  - Gate #2 interrupt: approve / modify / reject
 
 ### Phase 7: Remaining Agents
 - [x] `agents/strategy_designer.py` — DONE (from earlier)
@@ -69,22 +75,26 @@
   - Generates human-readable strategy card via LLM with `prompts/strategy_card.txt`
 
 ### Phase 8: Main Graph Builder
-- [x] `graph/builder.py` — Main `StateGraph` with parallel `Send` subgraphs:
-  - Flow: `planner` → `source_parser` → `research` → `human_gate_1` → `prepare_pipeline` → parallel `pipeline` subgraphs → `aggregate`
-  - Gate #1 interrupt: presents research plan + candidate hypotheses; supports multi-select approve or reject + redirect
-  - Redirect loop: rejected queries route back to `research` with new direction
-  - `Send` spawns one pipeline per approved hypothesis with isolated `PipelineState`
-  - `operator.add` on `pipeline_results` aggregates outputs from parallel runs
-  - Checkpointer: `InMemorySaver()`
+- [x] `graph/builder.py` — Main `StateGraph` with inlined pipeline nodes:
+  - Flow: `planner` → `data_router` → `source_parser` → `research` → `human_gate_1` → `prepare_pipeline_data` → `strategy_designer` → `backtest` → `risk_critic` → `human_gate_2` → `strategy_card_writer` → `finalize`
+  - Gate #1: radio buttons enforce exactly 1 hypothesis selection (of 3 generated)
+  - Three explicit actions: **Approve Selected**, **Reject & Redirect**, **Reject & Stop**
+  - `Reject & Stop` sets `pipeline_stopped=True` and routes to END
+  - `Reject & Redirect` updates `raw_query` and loops back to `research`
+  - Reflexion loop: `risk_critic` conditionally routes back to `strategy_designer` (max 3 attempts)
+  - Checkpointer: `MemorySaver()` (ephemeral, Phase 2 will use `SqliteSaver`)
 
 ### Phase 9: Streamlit UI
 - [x] `app.py` — Full Streamlit entry point:
   - Query input with example prompt
   - "Run Pipeline" button streams graph up to first interrupt
   - Planner Preview expander (theme, pairs, horizon, sources, num hypotheses)
-  - Gate #1: checkbox multi-select for hypotheses, notes field, Approve / Reject & Redirect
+  - Gate #1: **radio buttons** enforce exactly 1 hypothesis selection (of 3)
+  - Three action buttons: **Approve Selected**, **Reject & Redirect**, **Reject & Stop**
+  - `Reject & Redirect` reveals text input for new query on-demand
   - Gate #2: strategy spec JSON, backtest results JSON, critique verdict, iteration history; Approve / Modify / Reject
-  - Final output: rendered markdown strategy cards in expanders
+  - Final output: rendered markdown strategy card in expander
+  - `_resume_and_check_interrupts(decision)` helper: encapsulates repeated stream resume + interrupt check + rerun pattern (eliminated ~60 lines of duplication)
   - Thread-scoped state via `uuid.uuid4()`
 
 ### Phase 10: Integration Tests
@@ -96,7 +106,14 @@
   - Backtest sandbox smoke test
   - Main graph compilation (`build_graph`)
   - Pipeline subgraph compilation (`build_pipeline_subgraph`)
-- [x] `tests/run_smoke_tests.py` — Standalone smoke test runner (same tests as pytest, no pytest dependency)
+- [x] `tests/run_smoke_tests.py` — Standalone smoke test runner
+- [x] `tests/smoke_test.py` — End-to-end test script (happy path + reject paths)
+
+### Recent Fixes & Refactors
+- [x] **Markdown fence stripping** — `core/llm.py`: Added `strip_markdown_fences()` helper; all agents now strip ` ```json ... ``` ` wrappers before JSON parsing
+- [x] **Research agent fallback** — `agents/research.py`: Auto-fills missing fields (rationale, evidence, pairs, horizon, confidence) with defaults when LLM output is incomplete
+- [x] **Risk critic normalization** — `agents/risk_critic.py`: Normalizes `specific_issues` from strings to `CritiqueIssue` dicts; ensures `reasoning` field exists
+- [x] **Helper extraction** — `app.py`: Extracted `_resume_and_check_interrupts()` to eliminate duplicated stream resume boilerplate across 6+ UI handlers
 
 ### LangSmith + PromptFoo Integration
 - [x] `requirements.txt` — Added `langsmith>=0.1.0`, `promptfoo>=0.100.0`
@@ -130,12 +147,13 @@
 |-------|----------|----------|-------|
 | Backtest template robustness | `backtest_runner/template.py` | ✅ FIXED | Now enforces stop-loss, max-hold-period, position sizing from spec, session filters, and proper 70/30 IS/OOS Sharpe split. JPY-aware pip multiplier (100 vs 10,000). |
 | COT data parsing is brittle | `tools/cot_data.py` | Medium | Scrapes HTML from `cftc.gov` and parses with pipe-delimited `pd.read_csv`. Will break if CFTC changes page layout or file format. |
-| Persistent checkpointer | `graph/builder.py`, `graph/subgraph.py` | ✅ FIXED | Replaced `InMemorySaver` with `SqliteSaver` from `langgraph-checkpoint-sqlite`. State now persists to `checkpoints.db`. |
-| Integration tests expanded | `tests/test_pipeline.py` | ✅ FIXED | New `test_pipeline.py` with 6 pytest cases covering backtest success, retry logic, persistent failure, sandbox execution, markdown fence stripping, and JPY pip multiplier. |
+| Persistent checkpointer | `graph/builder.py` | Medium | Currently uses `MemorySaver` (ephemeral). Phase 2 will migrate to `SqliteSaver` or `PostgresSaver` for production. |
 | JPY pip value calculation | `backtest_runner/template.py` | ✅ FIXED | Template now detects JPY pairs and uses `pip_multiplier = 100` instead of 10,000. |
-| Markdown fences in LLM output | `agents/backtest.py` | ✅ FIXED | Added `_strip_code_fences()` helper that strips ` ```python ... ``` ` wrappers before injecting into template. |
-| Error handling in Streamlit UI | `app.py` | ✅ FIXED | All 6 `graph.stream()` calls wrapped in try/except with `st.error()` display, traceback logging, and "Clear Error & Restart" button. |
-| Data tool hardcoding | `tools/fred_data.py`, `tools/cot_data.py` | ✅ FIXED | Added `data_router` node that maps `target_pairs` dynamically to FX tickers, FRED series, and COT currencies. Demo scope: 4 majors (USD, EUR, GBP, JPY). |
+| Markdown fences in LLM output | `agents/*.py` | ✅ FIXED | Added `strip_markdown_fences()` in `core/llm.py`; all JSON-parsing agents now strip markdown fences before `json.loads()`. |
+| Error handling in Streamlit UI | `app.py` | ✅ FIXED | All `graph.stream()` calls wrapped in try/except with `st.error()` display, traceback logging, and "Clear Error & Restart" button. |
+| Data tool hardcoding | `tools/fred_data.py`, `tools/cot_data.py` | ✅ FIXED | `data_router` node maps `target_pairs` dynamically to FX tickers, FRED series, and COT currencies. Demo scope: 4 majors. |
+| Research agent fragility | `agents/research.py` | ✅ FIXED | Auto-fills missing fields (rationale, evidence, pairs, horizon, confidence) when LLM output is incomplete. |
+| Risk critic schema mismatch | `agents/risk_critic.py` | ✅ FIXED | Normalizes `specific_issues` from strings to `CritiqueIssue` dicts; ensures `reasoning` field exists. |
 
 ---
 
@@ -146,9 +164,11 @@
 3. **Data sources:** All tools return strings for direct LLM prompt injection (no DataFrame serialization issues)
 4. **Backtest approach:** Fixed template with LLM filling in signal logic only (not full scaffolding)
 5. **Reflexion loop:** Max 3 attempts, stuck loop detection, rolling critique summary window
-6. **Parallel pipelines:** Each approved hypothesis spawns its own subgraph via `Send`
-7. **Prompt variants:** Zero-shot (direct), CoT, Few-shot — evaluated via PromptFoo across 3 free models
-8. **Tracing:** LangSmith on strategy_designer and risk_critic only (can expand later)
+6. **Single pipeline (Phase 1):** Inlined nodes in main graph (no `Send`/subgraph). Phase 2 will add parallel multi-hypothesis support.
+7. **Gate #1 enforcement:** Radio buttons (exactly 1) instead of checkboxes (multi-select) to force conviction decision
+8. **Prompt variants:** Zero-shot (direct), CoT, Few-shot — evaluated via PromptFoo across 3 free models
+9. **Tracing:** LangSmith on strategy_designer and risk_critic only (can expand later)
+10. **Helper extraction:** `_resume_and_check_interrupts()` in `app.py` eliminates duplicated stream resume boilerplate
 
 ---
 
@@ -166,23 +186,60 @@
 
 ## Next Steps (Priority Order)
 
-1. **Run full end-to-end tests:** Execute the Streamlit app against a real query, walk through Gate #1 and Gate #2, verify strategy cards render correctly
-2. **Evaluate prompt variants:** Run `evals/run_evals.py` + PromptFoo to compare zero-shot vs CoT vs few-shot performance on strategy designer and risk critic
-3. **Demo preparation:** Prepare a recorded walkthrough or live demo script showing planner → research → approval → pipeline → strategy card flow
-4. **Address remaining technical debt:** See "Known Issues / Technical Debt" above — only COT data parsing brittleness remains
+### Current Session: Component Test Suite
+Build a **pytest component test suite** with live LLM/tool calls and static test inputs. Each test is independent — one failure does not block others.
+
+**Test Plan:**
+
+| Test File | Agent Tested | Live Calls | Static Input | Validations |
+|-----------|--------------|------------|--------------|-------------|
+| `tests/test_planner.py` | Planner | OpenRouter LLM | `raw_query` string | `ResearchPlan` schema, theme/pairs extraction |
+| `tests/test_data_router.py` | Data Router | None | `research_plan` dict | `DataRequest` schema, ticker mapping |
+| `tests/test_source_parser.py` | Source Parser | Tavily, arXiv, yfinance, FRED, COT | `research_plan` + `data_request` | `parsed_sources` structure, fact count |
+| `tests/test_research.py` | Research | OpenRouter LLM | `research_plan` + `parsed_sources` | 3 hypotheses, `Hypothesis` schema |
+| `tests/test_strategy_designer.py` | Strategy Designer | OpenRouter LLM | Hypothesis dict | `StrategySpec` schema, backtestable rules |
+| `tests/test_backtest.py` | Backtest | OpenRouter LLM + yfinance + sandbox | `StrategySpec` (simple SMA crossover) | `BacktestResults` schema, non-zero metrics |
+| `tests/test_risk_critic.py` | Risk Critic | OpenRouter LLM | Spec + results + attempt | `Critique` schema, verdict logic |
+| `tests/test_strategy_card.py` | Strategy Card | OpenRouter LLM | Full pipeline state | Markdown output, required sections |
+| `tests/test_graph_routing.py` | Graph routing | None | Mock `StrategyState` dicts | Conditional edge routing logic |
+
+**Design Decisions:**
+- Use current model (free) — `openrouter/owl-alpha`
+- Backtest test uses **simple StrategySpec** (SMA crossover) for fast sandbox execution
+- Flaky live tool calls (Tavily down, FRED slow) → **skip with warning**, not fail
+- Pytest with `conftest.py` for shared fixtures (`compiled_graph`, `thread_config`)
+- One PR for all test files
+- Est. cost: ~$0.05 per full run, ~100s total
+
+### Future Sessions
+2. **Evaluate prompt variants:** Run `evals/run_evals.py` + PromptFoo to compare zero-shot vs CoT vs few-shot performance
+3. **Demo preparation:** Record walkthrough showing planner → research → approval → pipeline → strategy card flow
+4. **Address remaining technical debt:** COT data parsing brittleness
 
 ---
 
 ## Files to Touch Next
 
 ```
+tests/
+  conftest.py                     # SHARED — pytest fixtures (graph, thread_id)
+  test_planner.py                 # NEW — live LLM → ResearchPlan validation
+  test_data_router.py             # NEW — deterministic routing tests
+  test_source_parser.py           # NEW — live tool calls → parsed_sources
+  test_research.py                # NEW — live LLM → 3 hypotheses
+  test_strategy_designer.py       # NEW — live LLM → StrategySpec
+  test_backtest.py                # NEW — live LLM + yfinance + sandbox
+  test_risk_critic.py             # NEW — live LLM → Critique
+  test_strategy_card.py           # NEW — live LLM → markdown card
+  test_graph_routing.py           # NEW — mock state → routing logic
+
 tools/
-  cot_data.py      # HARDEN — add fallback parsing or API-based COT data source
+  cot_data.py                     # HARDEN — add fallback parsing or API-based COT data source
 
 evals/
-  run_evals.py     # RUN — execute PromptFoo evaluations across prompt variants
+  run_evals.py                     # RUN — execute PromptFoo evaluations across prompt variants
 
-app.py             # POLISH — UI refinements for demo readiness
+app.py                             # POLISH — UI refinements for demo readiness
 ```
 
 ---
