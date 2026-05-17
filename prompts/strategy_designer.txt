@@ -26,6 +26,16 @@ CRITICAL RULES:
 - stop_loss must include a specific numeric value
 - If this is a RETRY attempt, only modify the specific components flagged in the critique. Keep everything else unchanged.
 
+DESIGN GUIDELINES FOR PASSING RISK REVIEW:
+- Target profit factor > 1.0 (gross wins > gross losses)
+- Target out-of-sample Sharpe > 0.3
+- Avoid overtrading: keep total trades under ~600 over 2 years of hourly data. That's ~12 trades/week.
+- Use asymmetric exits: wider stop losses (30-50 pips) with tighter profit targets (15-30 pips) OR vice versa depending on signal type
+- For mean-reversion: exit quickly when price reverts (don't hold too long)
+- For momentum: use trailing stops or time-based exits
+- Add a minimum hold period or cooldown between trades to reduce frequency
+- Include session filters to avoid illiquid hours
+
 If the hypothesis is fundamentally unbacktestable with hourly OHLCV data, respond with:
 {"cannot_fix": true, "reason": "explanation"}
 

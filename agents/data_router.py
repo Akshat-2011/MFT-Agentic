@@ -6,6 +6,9 @@ Demo scope: 4 major currencies (USD, EUR, GBP, JPY).
 """
 
 from core.state import DataRequest
+from core.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 # --- Hardcoded mappings (demo scope: 4 majors) ---
 
@@ -120,6 +123,11 @@ def data_router_node(state: dict) -> dict:
     cot_currencies = _build_cot_currencies(currencies) if "cot_data" in sources else []
     tavily_queries = _build_tavily_queries(theme, pairs) if "tavily" in sources else []
     arxiv_queries = _build_arxiv_queries(theme, pairs) if "arxiv" in sources else []
+
+    logger.info("Node | data_router | pairs=%s currencies=%s sources=%s",
+                pairs, currencies, sources)
+    logger.debug("Node | data_router | fx=%s fred=%s cot=%s tavily=%s arxiv=%s",
+                 fx_tickers, fred_series, cot_currencies, tavily_queries, arxiv_queries)
 
     request = DataRequest(
         fx_tickers=fx_tickers,

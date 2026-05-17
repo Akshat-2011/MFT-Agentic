@@ -1,5 +1,4 @@
-import pandas as pd
-from io import StringIO
+import re
 import requests
 
 COT_URL = "https://www.cftc.gov/dea/futures/deacmesf.htm"
@@ -13,13 +12,48 @@ COT_CODES = {
 }
 
 
-def fetch_cot_legacy() -> pd.DataFrame:
+def _parse_cot_block(text: str, code: str) -> tuple[int, int] | None:
+    """Parse non-commercial long/short from a CFTC preformatted text block."""
+    # Find the block containing this code
+    pattern = re.compile(rf"Code-{code}\b", re.IGNORECASE)
+    match = pattern.search(text)
+    if not match:
+        return None
+
+    # Extract a chunk of text after the code (enough to cover one instrument block)
+    start = match.start()
+    block = text[start:start + 1500]
+
+    # Find the "COMMITMENTS" line and the numeric line immediately after it
+    lines = block.splitlines()
+    for i, line in enumerate(lines):
+        if "COMMITMENTS" in line:
+            # The next non-empty line contains the numbers
+            for j in range(i + 1, min(i + 5, len(lines))):
+                num_line = lines[j].strip()
+                if num_line and num_line[0].isdigit():
+                    # Split on whitespace and remove commas
+                    nums = [n.replace(",", "") for n in num_line.split()]
+                    if len(nums) >= 2:
+                        try:
+                            non_comm_long = int(nums[0])
+                            non_comm_short = int(nums[1])
+                            return non_comm_long, non_comm_short
+                        except ValueError:
+                            continue
+            break
+    return None
+
+
+def fetch_cot_text() -> str:
+    """Fetch the CFTC COT report and extract text from the <pre> tag."""
     resp = requests.get(COT_URL, timeout=30)
     resp.raise_for_status()
-    # CFTC files are pipe-delimited
-    lines = resp.text.splitlines()
-    df = pd.read_csv(StringIO("\n".join(lines)), sep="|", skiprows=0, low_memory=False)
-    return df
+    # The data is inside a <pre> tag; fall back to full text if not found
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(resp.text, "html.parser")
+    pre = soup.find("pre")
+    return pre.get_text() if pre else resp.text
 
 
 def get_cot_for_currencies(currencies: list[str]) -> str:
@@ -32,7 +66,7 @@ def get_cot_for_currencies(currencies: list[str]) -> str:
         Newline-separated net speculative positioning per currency.
     """
     try:
-        df = fetch_cot_legacy()
+        text = fetch_cot_text()
         summaries = []
         for currency in currencies:
             code = COT_CODES.get(currency.upper())
@@ -40,10 +74,9 @@ def get_cot_for_currencies(currencies: list[str]) -> str:
                 summaries.append(f"{currency}: COT code not configured")
                 continue
 
-            row = df[df["Market and Exchange Names"].str.contains(code, na=False)]
-            if not row.empty:
-                non_comm_long = pd.to_numeric(row.iloc[0]["Noncommercial Longs"], errors="coerce")
-                non_comm_short = pd.to_numeric(row.iloc[0]["Noncommercial Shorts"], errors="coerce")
+            result = _parse_cot_block(text, code)
+            if result:
+                non_comm_long, non_comm_short = result
                 net = non_comm_long - non_comm_short
                 direction = "long" if net > 0 else "short"
                 summaries.append(f"{currency} net spec: {net:+.0f} contracts ({direction})")

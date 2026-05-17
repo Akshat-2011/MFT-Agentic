@@ -1,9 +1,13 @@
 import json
-import re
+import time
 from core.state import BacktestResults
 from core.llm import get_llm
+from core.logging_config import get_logger
 from backtest_runner.template import build_backtest_script
 from backtest_runner.sandbox import run_backtest
+
+logger = get_logger(__name__)
+
 
 def _strip_code_fences(code: str) -> str:
     code = code.strip()
@@ -15,27 +19,73 @@ def _strip_code_fences(code: str) -> str:
         code = code[:-len("```")].strip()
     return code
 
+
+def _syntax_check(code: str) -> tuple[bool, str]:
+    """Pre-flight syntax validation using Python's compile()."""
+    try:
+        compile(code, '<string>', 'exec')
+        return True, ""
+    except SyntaxError as e:
+        lines = code.split('\n')
+        start = max(0, e.lineno - 3)
+        end = min(len(lines), e.lineno + 2)
+        context = '\n'.join(f"  {i+1}: {lines[i]}" for i in range(start, end))
+        msg = f"SyntaxError at line {e.lineno}: {e.msg}\n{context}"
+        return False, msg
+
+
+def _build_retry_prompt(error: str, code: str, spec: dict) -> str:
+    """Build an enhanced retry prompt that includes line context for syntax errors."""
+    # Try to extract line number from common error patterns
+    import re
+    line_match = re.search(r'line\s+(\d+)', error)
+
+    context_block = ""
+    if line_match:
+        line_no = int(line_match.group(1))
+        lines = code.split('\n')
+        start = max(0, line_no - 4)
+        end = min(len(lines), line_no + 3)
+        context_lines = [f"  {i+1}: {lines[i]}" for i in range(start, end)]
+        context_block = f"\nProblematic code around line {line_no}:\n" + '\n'.join(context_lines)
+
+    return f"""The backtest code failed with this error:
+
+{error}{context_block}
+
+CRITICAL: Ensure all boolean conditions are complete. Every & or | must have an expression on BOTH sides. Wrap each condition in parentheses.
+
+Original strategy spec:
+{json.dumps(spec, indent=2)}
+
+Fix the code. Return ONLY the corrected compute_indicators and generate_signals functions."""
+
+
 def backtest_node(state: dict) -> dict:
-    llm = get_llm(temperature=0.0)
     spec = state["current_strategy_spec"]
     if not isinstance(spec, dict):
         spec = spec.model_dump() if hasattr(spec, "model_dump") else dict(spec)
-    
+    pair = spec.get("pair", "N/A")
+    logger.info("Node | backtest | pair=%s", pair)
+    t0 = time.time()
+
+    llm = get_llm(temperature=0.0)
+
     with open("prompts/backtest.txt") as f:
         system_prompt = f.read()
-    
+
     prompt = f"""Strategy specification:
 {json.dumps(spec, indent=2)}
 
 Write the compute_indicators and generate_signals functions."""
-    
+
     response = llm.invoke([
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ])
-    
+
     signal_code = _strip_code_fences(response.content)
-    
+
     spec_inject = f"""
 STRATEGY_PAIR = {json.dumps(spec.get("pair", ""))}
 STOP_LOSS = {json.dumps(spec.get("stop_loss", "30 pips"))}
@@ -45,50 +95,82 @@ FILTERS = {json.dumps(spec.get("filters", []))}
 TRADING_SESSIONS = {json.dumps(spec.get("trading_sessions", []))}
 TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
 """.strip()
-    
+
     signal_code = spec_inject + "\n\n" + signal_code
-    
-    full_script = build_backtest_script(signal_code, spec["pair"])
-    
-    result = run_backtest(full_script)
-    
-    if not result["success"]:
-        retry_prompt = f"""The backtest code failed with this error:
 
-{result['error']}
-
-Original strategy spec:
-{json.dumps(spec, indent=2)}
-
-Fix the code. Return ONLY the corrected compute_indicators and generate_signals functions."""
-        
+    # --- Pre-flight syntax check ---
+    pair_clean = spec["pair"].replace("=X", "")
+    ok, err_msg = _syntax_check(signal_code)
+    if not ok:
+        logger.warning("  -> syntax check FAILED | %s", err_msg.replace('\n', ' | '))
+        # Skip first sandbox run, go straight to retry with enhanced prompt
+        retry_prompt = _build_retry_prompt(err_msg, signal_code, spec)
         retry_response = llm.invoke([
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": retry_prompt},
         ])
-        
         signal_code = _strip_code_fences(retry_response.content)
         signal_code = spec_inject + "\n\n" + signal_code
-        full_script = build_backtest_script(signal_code, spec["pair"])
+        # Re-check syntax after retry
+        ok2, err_msg2 = _syntax_check(signal_code)
+        if not ok2:
+            logger.error("  -> retry syntax check also FAILED | %s", err_msg2.replace('\n', ' | '))
+            return _make_failure_result(signal_code, err_msg2)
+
+    full_script = build_backtest_script(signal_code, pair_clean)
+    result = run_backtest(full_script)
+    logger.info("  -> backtest run | success=%s", result["success"])
+
+    if not result["success"]:
+        logger.warning("  -> backtest failed, retrying once | error=%s", result["error"][:200])
+        retry_prompt = _build_retry_prompt(result["error"], signal_code, spec)
+        retry_response = llm.invoke([
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": retry_prompt},
+        ])
+
+        signal_code = _strip_code_fences(retry_response.content)
+        signal_code = spec_inject + "\n\n" + signal_code
+
+        # Syntax check retry code too
+        ok3, err_msg3 = _syntax_check(signal_code)
+        if not ok3:
+            logger.error("  -> retry syntax check FAILED | %s", err_msg3.replace('\n', ' | '))
+            return _make_failure_result(signal_code, err_msg3)
+
+        full_script = build_backtest_script(signal_code, pair_clean)
         result = run_backtest(full_script)
-    
+        logger.info("  -> backtest retry | success=%s", result["success"])
+
     if result["success"]:
         validated = BacktestResults(**result["results"])
+        res = validated.model_dump()
+        logger.info("Node | backtest | done | sharpe=%.2f drawdown=%.1f%% trades=%d | %.2fs",
+                    res.get("sharpe_ratio", 0),
+                    res.get("max_drawdown_pct", 0),
+                    res.get("total_trades", 0),
+                    time.time() - t0)
         return {
-            "current_backtest_results": validated.model_dump(),
+            "current_backtest_results": res,
             "backtest_code": signal_code,
             "backtest_error": "",
         }
     else:
-        return {
-            "current_backtest_results": {
-                "sharpe_ratio": 0, "max_drawdown_pct": 100,
-                "win_rate": 0, "profit_factor": 0, "total_trades": 0,
-                "avg_hold_hours": 0, "gross_pnl_pips": 0,
-                "net_pnl_pips_after_costs": 0, "by_session": {},
-                "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
-                "equity_curve_data": [],
-            },
-            "backtest_code": signal_code,
-            "backtest_error": result["error"][:1000],
-        }
+        logger.error("Node | backtest | persistent failure | error=%s", result["error"][:200])
+        return _make_failure_result(signal_code, result["error"])
+
+
+def _make_failure_result(signal_code: str, error: str) -> dict:
+    """Return a standardized failure result dict."""
+    return {
+        "current_backtest_results": {
+            "sharpe_ratio": 0, "max_drawdown_pct": 100,
+            "win_rate": 0, "profit_factor": 0, "total_trades": 0,
+            "avg_hold_hours": 0, "gross_pnl_pips": 0,
+            "net_pnl_pips_after_costs": 0, "by_session": {},
+            "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
+            "equity_curve_data": [],
+        },
+        "backtest_code": signal_code,
+        "backtest_error": error[:1000],
+    }

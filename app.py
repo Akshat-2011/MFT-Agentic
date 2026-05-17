@@ -3,15 +3,22 @@ import uuid
 from graph.builder import build_graph
 from langgraph.types import Command
 import traceback
+from core.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 st.set_page_config(page_title="FX Strategy Engine", layout="wide")
 
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())
+    logger.info("New session thread_id=%s", st.session_state.thread_id)
 if "graph" not in st.session_state:
+    logger.info("Building graph for the first time...")
     try:
         st.session_state.graph = build_graph()
+        logger.info("Graph compiled successfully")
     except Exception as e:
+        logger.error("Graph build failed: %s", e, exc_info=True)
         st.error(f"Pipeline error: {str(e)}")
         traceback.print_exc()
         st.session_state.interrupt_type = "error"
@@ -21,28 +28,38 @@ if "graph" not in st.session_state:
 graph = st.session_state.graph
 thread_id = st.session_state.thread_id
 config = {"configurable": {"thread_id": thread_id}}
+logger.info("Session ready | thread_id=%s", thread_id)
 
 
 def _resume_and_check_interrupts(decision):
     """Resume the graph with a user decision and check for next interrupts."""
+    logger.info("Resuming graph with decision keys=%s", list(decision.keys()))
     try:
+        event_count = 0
         for event in graph.stream(Command(resume=decision), config, stream_mode="values"):
             st.session_state.last_state = event
-        
+            event_count += 1
+            logger.debug("Resume event #%d keys=%s", event_count, list(event.keys()))
+        logger.info("Resume streaming complete | events=%d", event_count)
+
         state = graph.get_state(config)
         interrupts = []
         for task in state.tasks:
             for interrupt in task.interrupts:
                 interrupts.append(interrupt.value)
-        
+
         if interrupts:
+            gate_type = interrupts[0]["type"]
+            logger.info("Next interrupt | type=%s", gate_type)
             st.session_state.interrupt_data = interrupts[0]
-            st.session_state.interrupt_type = interrupts[0]["type"]
+            st.session_state.interrupt_type = gate_type
         else:
+            logger.info("No more interrupts — pipeline complete")
             st.session_state.pop("interrupt_type", None)
-        
+
         st.rerun()
     except Exception as e:
+        logger.error("Resume failed: %s", e, exc_info=True)
         st.error(f"Pipeline error: {str(e)}")
         traceback.print_exc()
         st.session_state.interrupt_type = "error"
@@ -60,16 +77,35 @@ raw_query = st.text_area(
 
 # --- Run Pipeline Button ---
 if st.button("Run Pipeline"):
+    logger.info("=" * 60)
+    logger.info("Run Pipeline clicked | query=%s", raw_query[:80])
     st.session_state.running = True
     st.session_state.raw_query = raw_query
     for key in ["interrupt_data", "interrupt_type", "last_state", "final_cards"]:
         st.session_state.pop(key, None)
-    
+
     try:
+        event_count = 0
         # Run up to first interrupt (planner + research + gate 1)
         for event in graph.stream({"raw_query": raw_query}, config, stream_mode="values"):
             st.session_state.last_state = event
-        
+            event_count += 1
+            keys = list(event.keys())
+            logger.info("Event #%d | keys=%s", event_count, keys)
+            if "research_plan" in event:
+                plan = event["research_plan"]
+                logger.info("  -> Planner done | theme=%s pairs=%s",
+                            plan.get("theme", "N/A"),
+                            plan.get("target_pairs", []))
+            if "candidate_hypotheses" in event:
+                hyps = event["candidate_hypotheses"]
+                logger.info("  -> Research done | hypotheses=%d", len(hyps))
+                for i, h in enumerate(hyps):
+                    logger.info("     #%d %s | pairs=%s conf=%.2f",
+                                i + 1, h.get("title", "N/A"),
+                                h.get("currency_pairs", []),
+                                h.get("confidence", 0))
+
         state = graph.get_state(config)
         # Look for interrupts across all tasks
         interrupts = []
@@ -77,9 +113,14 @@ if st.button("Run Pipeline"):
             for interrupt in task.interrupts:
                 interrupts.append(interrupt.value)
         if interrupts:
+            gate_type = interrupts[0]["type"]
+            logger.info("Pipeline paused at %s", gate_type)
             st.session_state.interrupt_data = interrupts[0]
-            st.session_state.interrupt_type = interrupts[0]["type"]
+            st.session_state.interrupt_type = gate_type
+        else:
+            logger.info("Pipeline finished with no interrupts")
     except Exception as e:
+        logger.error("Pipeline error: %s", e, exc_info=True)
         st.error(f"Pipeline error: {str(e)}")
         traceback.print_exc()
         st.session_state.interrupt_type = "error"
@@ -123,22 +164,26 @@ if st.session_state.get("interrupt_type") == "gate_1":
     
     with col1:
         if st.button("Approve Selected", key="approve_single"):
+            logger.info("Gate #1 | Approve hypothesis #%d notes=%s", selected_idx, bool(notes))
             decision = {"approved_indices": [selected_idx], "notes": notes}
             _resume_and_check_interrupts(decision)
-    
+
     with col2:
         if st.button("Reject & Redirect", key="gate1_reject"):
+            logger.info("Gate #1 | Reject & Redirect requested")
             st.session_state.show_redirect_input = True
-    
+
     with col3:
         if st.button("Reject & Stop", key="gate1_stop"):
+            logger.info("Gate #1 | Reject & Stop")
             decision = {"reject": "stop", "notes": notes}
             _resume_and_check_interrupts(decision)
-    
+
     # Redirect input field (appears after clicking Reject & Redirect)
     if st.session_state.get("show_redirect_input"):
         new_query = st.text_input("New Query", key="new_query_input")
         if new_query and st.button("Submit New Query", key="submit_new"):
+            logger.info("Gate #1 | Redirect to new query=%s", new_query[:80])
             decision = {"reject": "redirect", "new_direction": new_query, "notes": notes}
             st.session_state.show_redirect_input = False
             _resume_and_check_interrupts(decision)
@@ -173,14 +218,17 @@ if st.session_state.get("interrupt_type") == "gate_2":
     c1, c2, c3 = st.columns(3)
     with c1:
         if st.button("Approve for Paper Trading"):
+            logger.info("Gate #2 | Approve")
             decision = {"action": "approve", "notes": notes}
             _resume_and_check_interrupts(decision)
     with c2:
         if st.button("Request Modifications"):
+            logger.info("Gate #2 | Modify requested")
             decision = {"action": "modify", "notes": notes}
             _resume_and_check_interrupts(decision)
     with c3:
         if st.button("Reject"):
+            logger.info("Gate #2 | Reject")
             decision = {"action": "reject", "notes": notes}
             _resume_and_check_interrupts(decision)
 
@@ -189,6 +237,7 @@ if "last_state" in st.session_state:
     final = st.session_state.last_state
     cards = final.get("final_strategy_cards", [])
     if cards:
+        logger.info("Displaying %d final strategy card(s)", len(cards))
         st.header("Final Strategy Cards")
         for i, card in enumerate(cards, 1):
             with st.expander(f"Strategy {i}", expanded=True):
@@ -196,8 +245,11 @@ if "last_state" in st.session_state:
 
 # --- Error Display ---
 if st.session_state.get("interrupt_type") == "error":
-    st.error(f"Pipeline failed: {st.session_state.get('pipeline_error', 'Unknown error')}")
+    err = st.session_state.get('pipeline_error', 'Unknown error')
+    logger.error("UI showing error: %s", err)
+    st.error(f"Pipeline failed: {err}")
     if st.button("Clear Error & Restart"):
+        logger.info("Clearing error and restarting session")
         for key in list(st.session_state.keys()):
             del st.session_state[key]
         st.rerun()

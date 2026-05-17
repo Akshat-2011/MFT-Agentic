@@ -1,5 +1,12 @@
 """Live integration tests for the source_parser agent using real tool calls."""
+import sys
+from pathlib import Path
 
+# Must use sys.path, not os.environ["PYTHONPATH"] — env var changes don't affect
+# the already-running interpreter's module search path
+project_root = Path(__file__).parent.parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
 import pytest
 
 from agents.source_parser import source_parser_node
@@ -117,3 +124,7 @@ def test_source_parser_resilience_invalid_ticker():
         ), (
             f"Expected error indication in facts for {parsed['source_type']}, got: {facts_str}"
         )
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, '-v', '-s'])

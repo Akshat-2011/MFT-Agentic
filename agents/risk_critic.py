@@ -1,23 +1,33 @@
 import json
+import time
 from core.state import Critique
 from core.llm import get_llm, strip_markdown_fences
 from langsmith import traceable
+from core.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 @traceable(run_type="llm", name="risk_critic")
 def risk_critic_node(state: dict) -> dict:
-    llm = get_llm(temperature=0.0)
     spec = state["current_strategy_spec"]
     results = state["current_backtest_results"]
     attempt = state["attempt"]
     error = state.get("backtest_error", "")
-    
+    logger.info("Node | risk_critic | attempt=%d sharpe=%.2f error=%s",
+                attempt,
+                results.get("sharpe_ratio", 0) if isinstance(results, dict) else 0,
+                bool(error))
+    t0 = time.time()
+
+    llm = get_llm(temperature=0.0)
+
     prev_critiques = ""
     if state.get("critique_history"):
         prev_critiques = json.dumps(state["critique_history"], indent=2)
-    
+
     with open("prompts/risk_critic.txt") as f:
         system_prompt = f.read()
-    
+
     prompt = f"""Strategy Specification:
 {json.dumps(spec, indent=2)}
 
@@ -32,12 +42,12 @@ Previous Critiques:
 {prev_critiques or 'None — first attempt'}
 
 Evaluate this strategy and produce your structured critique JSON."""
-    
+
     response = llm.invoke([
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ])
-    
+
     parsed = json.loads(strip_markdown_fences(response.content))
     parsed["attempt"] = attempt
 
@@ -92,8 +102,13 @@ Evaluate this strategy and produce your structured critique JSON."""
 
     validated = Critique(**parsed)
     critique_dict = validated.model_dump()
-    
+
     history = list(state.get("critique_history", []))
     history.append(critique_dict)
-    
+
+    logger.info("Node | risk_critic | done | verdict=%s issues=%d | %.2fs",
+                critique_dict.get("verdict", "N/A"),
+                len(normalized_issues),
+                time.time() - t0)
+
     return {"critique_history": history}

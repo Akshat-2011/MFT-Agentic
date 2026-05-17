@@ -1,11 +1,15 @@
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from core.llm import get_llm, strip_markdown_fences
+from core.logging_config import get_logger
 from tools.tavily_search import search_macro_context
 from tools.arxiv_search import search_fx_papers
 from tools.fx_data import get_recent_fx_summary, get_vix_summary
 from tools.fred_data import get_macro_summary_for_currencies
 from tools.cot_data import get_cot_for_currencies
+
+logger = get_logger(__name__)
 
 
 def _parse_single(theme: str, source_type: str, raw_data: str) -> dict:
@@ -40,6 +44,9 @@ def source_parser_node(state: dict) -> dict:
     data_request = state.get("data_request", {})
     theme = plan.get("theme", "")
     sources_needed = plan.get("data_sources_needed", ["tavily", "arxiv", "fx_data", "fred_data", "cot_data"])
+
+    logger.info("Node | source_parser | sources=%s", sources_needed)
+    t0 = time.time()
 
     # Build dynamic tool calls based on data_request
     tool_calls = {}
@@ -76,7 +83,9 @@ def source_parser_node(state: dict) -> dict:
         for source, future in futures.items():
             try:
                 raw_results[source] = future.result()
+                logger.info("  -> fetched %s | len=%d", source, len(raw_results[source]))
             except Exception as e:
+                logger.warning("  -> fetch %s FAILED: %s", source, e)
                 raw_results[source] = f"Error fetching {source}: {e}"
 
     # Step 2: Parse each source in parallel
@@ -89,12 +98,16 @@ def source_parser_node(state: dict) -> dict:
         for source, future in futures.items():
             try:
                 parsed = future.result()
+                facts = parsed.get("relevant_facts", [])
+                logger.info("  -> parsed %s | facts=%d", source, len(facts))
                 parsed_sources.append(parsed)
             except Exception as e:
+                logger.warning("  -> parse %s FAILED: %s", source, e)
                 parsed_sources.append({
                     "source_type": source,
                     "relevant_facts": [f"Parsing failed: {e}"],
                     "irrelevant": False,
                 })
 
+    logger.info("Node | source_parser | done | sources=%d | %.2fs", len(parsed_sources), time.time() - t0)
     return {"parsed_sources": parsed_sources}

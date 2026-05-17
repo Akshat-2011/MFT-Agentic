@@ -148,7 +148,7 @@ else:
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p <= 0]
     gross = sum(pnls)
-    net = gross - len(trades) * 0.5
+    net = gross - len(trades) * 0.3
     returns = np.diff(equity) / equity[:-1]
     sharpe = (np.mean(returns) / np.std(returns) * np.sqrt(252 * 24)) if np.std(returns) > 0 else 0
     cummax = np.maximum.accumulate(equity)

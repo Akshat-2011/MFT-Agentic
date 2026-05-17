@@ -15,3 +15,31 @@ RULES:
 - The generate_signals function MUST add a 'signal' column with values: -1 (short), 0 (flat), 1 (long)
 
 Respond with valid Python code only. No markdown fences, no explanation.
+
+---
+
+EXAMPLE — correct pattern for combined boolean conditions:
+
+def compute_indicators(df):
+    df['sma20'] = df['Close'].rolling(20).mean()
+    df['rsi'] = 100 - (100 / (1 + df['Close'].pct_change().rolling(14).mean() / df['Close'].pct_change().rolling(14).std()))
+    return df
+
+def generate_signals(df):
+    df['signal'] = 0
+    long_cond = (df['rsi'] < 30) & (df['Close'] > df['sma20'])
+    short_cond = (df['rsi'] > 70) & (df['Close'] < df['sma20'])
+    df.loc[long_cond, 'signal'] = 1
+    df.loc[short_cond, 'signal'] = -1
+    return df
+
+CRITICAL SYNTAX WARNINGS — these cause immediate failure:
+1. Every & or | operator MUST have a complete expression on BOTH sides.
+   WRONG:  (df['a'] > 0) &
+   RIGHT:   (df['a'] > 0) & (df['b'] < 0)
+2. Wrap EACH condition in parentheses when combining with & or |.
+   WRONG:  df['a'] > 0 & df['b'] < 0
+   RIGHT:  (df['a'] > 0) & (df['b'] < 0)
+3. Never end a line with &, |, +, -, *, /, or any binary operator.
+4. Always close all parentheses, brackets, and braces.
+5. Use .loc for conditional assignment: df.loc[condition, 'col'] = value
