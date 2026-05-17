@@ -27,6 +27,8 @@ capital = initial_capital
 position = 0
 entry_price = 0.0
 entry_idx = 0
+entry_session = ""
+last_exit_idx = -999
 equity = []
 trades = []
 
@@ -119,10 +121,12 @@ for i in range(1, len(df)):
     session = get_session(hour)
 
     if position == 0 and signal != 0:
-        if passes_filters(row, session):
+        cooldown_bars = 4
+        if i - last_exit_idx >= cooldown_bars and passes_filters(row, session):
             position = signal
             entry_price = price
             entry_idx = i
+            entry_session = session
     elif position != 0:
         exit_reason = None
         if i - entry_idx >= max_hold_bars:
@@ -135,8 +139,9 @@ for i in range(1, len(df)):
         if exit_reason:
             pnl = (price - entry_price) * position * pip_multiplier
             capital += pnl * sizing_factor
-            trades.append({{"pnl": pnl, "session": session, "hold_bars": i - entry_idx, "exit_equity": capital, "exit_idx": i}})
+            trades.append({{"pnl": pnl, "entry_session": entry_session, "exit_session": session, "hold_bars": i - entry_idx, "exit_equity": capital, "exit_idx": i}})
             position = 0
+            last_exit_idx = i
 
     equity.append(capital)
 
@@ -149,16 +154,17 @@ else:
     losses = [p for p in pnls if p <= 0]
     gross = sum(pnls)
     net = gross - len(trades) * 0.3
-    returns = np.diff(equity) / equity[:-1]
-    sharpe = (np.mean(returns) / np.std(returns) * np.sqrt(252 * 24)) if np.std(returns) > 0 else 0
+    # Use trade-based returns for overall Sharpe (consistent with IS/OOS)
+    trade_rets = [t["pnl"] / initial_capital for t in trades]
+    sharpe = (np.mean(trade_rets) / np.std(trade_rets) * np.sqrt(252 * 24)) if np.std(trade_rets) > 0 else 0
     cummax = np.maximum.accumulate(equity)
     drawdown = (cummax - equity) / cummax
     max_dd = np.max(drawdown) * 100
     win_rate = len(wins) / len(trades)
     pf = sum(wins) / abs(sum(losses)) if sum(losses) != 0 else float("inf")
     by_session = {{}}
-    for s in set(t["session"] for t in trades):
-        sp = [t["pnl"] for t in trades if t["session"] == s]
+    for s in set(t["entry_session"] for t in trades):
+        sp = [t["pnl"] for t in trades if t["entry_session"] == s]
         by_session[s] = {{"sharpe": 0, "trades": len(sp)}}
 
     is_cutoff = int(len(trades) * 0.7)

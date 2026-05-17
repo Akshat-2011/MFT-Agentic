@@ -36,6 +36,26 @@ DESIGN GUIDELINES FOR PASSING RISK REVIEW:
 - Add a minimum hold period or cooldown between trades to reduce frequency
 - Include session filters to avoid illiquid hours
 
+SESSION FILTER IMPLEMENTATION (CRITICAL):
+- The generate_signals function MUST enforce trading_sessions by filtering signals outside those hours
+- Use df.index.hour to check UTC hour before generating signals
+- Example for London session only (UTC 07:00-16:00):
+  df['signal'] = 0
+  london_hours = (df.index.hour >= 7) & (df.index.hour < 16)
+  df.loc[long_condition & london_hours, 'signal'] = 1
+  df.loc[short_condition & london_hours, 'signal'] = -1
+- Do NOT rely solely on the backtest template's passes_filters function — filter in generate_signals
+
+COOLDOWN PERIOD (CRITICAL):
+- After a trade exits, wait at least 4 bars (4 hours) before the next entry
+- This reduces overtrading and cost sensitivity
+- Implement by tracking last_exit_bar or using rolling window logic
+
+COST SENSITIVITY:
+- Each trade costs ~0.3 pips. With 600 trades, that's 180 pips in costs.
+- Ensure average profit per trade > 1.0 pip to cover costs and remain profitable.
+- Avoid strategies that flip signals every 1-2 bars.
+
 If the hypothesis is fundamentally unbacktestable with hourly OHLCV data, respond with:
 {"cannot_fix": true, "reason": "explanation"}
 
