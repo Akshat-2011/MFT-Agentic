@@ -59,6 +59,18 @@ def _compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return tr.rolling(period).mean()
 
 
+def _extract_session(title: str) -> str:
+    """Infer trading session from hypothesis title."""
+    text = title.lower()
+    if any(word in text for word in ["tokyo", "asian"]):
+        return "tokyo"
+    if any(word in text for word in ["london", "european"]):
+        return "london"
+    if any(word in text for word in ["new york", "ny ", "us session", "american"]):
+        return "new_york"
+    return "unspecified"
+
+
 def _score_mean_reversion(df: pd.DataFrame) -> tuple[float, str]:
     """Score mean-reversion hypothesis.
 
@@ -231,10 +243,44 @@ def _validate_single(hypothesis: dict) -> dict:
     else:
         score, notes = 0.0, f"Unknown signal type: {signal_type}"
 
+    h["signal_type"] = signal_type
+    h["session"] = _extract_session(h.get("title", ""))
     h["data_support_score"] = score
     h["validation_notes"] = notes
     logger.info("Validator | %s %s | score=%.2f", pair, signal_type, score)
     return h
+
+
+def _select_diverse_hypotheses(hypotheses: list[dict], max_count: int = 3) -> list[dict]:
+    """Greedy selection that deduplicates exact clones and prefers diversity.
+
+    Each selected hypothesis must have a unique (pair, session, signal_type)
+    combination.  This prevents the user from being shown three identical
+    mean-reversion ideas on the same pair.
+    """
+    if not hypotheses:
+        return []
+
+    selected = []
+    seen_combos: set[tuple[str, str, str]] = set()
+
+    for h in hypotheses:
+        pair = (
+            h.get("currency_pairs", [""])[0].upper().replace("=X", "")
+            if h.get("currency_pairs")
+            else ""
+        )
+        session = h.get("session", "unspecified")
+        signal = h.get("signal_type", "unknown")
+        combo = (pair, session, signal)
+
+        if combo not in seen_combos:
+            selected.append(h)
+            seen_combos.add(combo)
+            if len(selected) >= max_count:
+                break
+
+    return selected
 
 
 def hypothesis_validator_node(state: dict) -> dict:
@@ -254,5 +300,14 @@ def hypothesis_validator_node(state: dict) -> dict:
     # Sort by data_support_score descending (best first)
     validated.sort(key=lambda x: x.get("data_support_score", 0), reverse=True)
 
-    logger.info("Node | hypothesis_validator | done | %.2fs", time.time() - t0)
-    return {"candidate_hypotheses": validated}
+    # Apply diversity filter so the user sees varied ideas, not clones
+    max_count = state.get("research_plan", {}).get("num_hypotheses_requested", 3)
+    diverse = _select_diverse_hypotheses(validated, max_count=max_count)
+
+    logger.info(
+        "Node | hypothesis_validator | done | diverse=%d/validated=%d | %.2fs",
+        len(diverse),
+        len(validated),
+        time.time() - t0,
+    )
+    return {"candidate_hypotheses": diverse}

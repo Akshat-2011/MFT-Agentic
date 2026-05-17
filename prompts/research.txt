@@ -16,6 +16,12 @@ Each hypothesis must include:
 
 Rank hypotheses by: (1) strength of evidence, (2) novelty, (3) practical implementability.
 
+DIVERSITY REQUIREMENTS (MANDATORY):
+- You MUST generate hypotheses that cover DIFFERENT currency pairs from the target_pairs list. Do NOT put all hypotheses on the same pair.
+- You MUST target DIFFERENT trading sessions where possible (Tokyo / London / New York). Vary the session in each hypothesis title.
+- You MUST use DIFFERENT signal types where supported by the data (mean reversion, momentum, breakout, carry). Do NOT generate three mean-reversion ideas.
+- If you cannot find strong evidence for a diverse pair/session/type, still attempt to vary at least ONE dimension (pair OR session OR signal type) per hypothesis.
+
 CRITICAL RULES:
 - Every hypothesis must be backtestable with hourly OHLCV data from yfinance
 - Do NOT suggest strategies requiring tick data, order book data, or real-time news feeds
