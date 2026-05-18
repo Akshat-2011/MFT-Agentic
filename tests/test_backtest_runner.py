@@ -13,28 +13,26 @@ from backtest_runner.template import build_backtest_script
 # ── sandbox.py ────────────────────────────────────────────────────
 
 class TestRunBacktest:
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_nonzero_returncode(self, mock_run):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_nonzero_returncode(self, mock_popen):
         """Process exits with error code — stderr should be captured."""
         mock_proc = MagicMock()
         mock_proc.returncode = 1
-        mock_proc.stderr = "SyntaxError: invalid syntax"
-        mock_proc.stdout = "some stdout"
-        mock_run.return_value = mock_proc
+        mock_proc.communicate.return_value = ("some stdout", "SyntaxError: invalid syntax")
+        mock_popen.return_value = mock_proc
 
         out = run_backtest("bad code")
         assert out["success"] is False
         assert "SyntaxError" in out["error"]
         assert out["stdout"] == "some stdout"
 
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_no_results_json(self, mock_run):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_no_results_json(self, mock_popen):
         """Process returns 0 but never writes results.json."""
         mock_proc = MagicMock()
         mock_proc.returncode = 0
-        mock_proc.stderr = ""
-        mock_proc.stdout = "ran but no output"
-        mock_run.return_value = mock_proc
+        mock_proc.communicate.return_value = ("ran but no output", "")
+        mock_popen.return_value = mock_proc
 
         out = run_backtest("print('hello')")
         assert out["success"] is False
@@ -42,11 +40,13 @@ class TestRunBacktest:
         assert out["stdout"] == "ran but no output"
 
     @patch("backtest_runner.sandbox.platform.system")
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_timeout_expired(self, mock_run, mock_platform):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_timeout_expired(self, mock_popen, mock_platform):
         """Subprocess times out — should return timeout error dict."""
-        mock_platform.return_value = "Windows"
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd=["python"], timeout=60)
+        mock_platform.return_value = "Linux"
+        mock_proc = MagicMock()
+        mock_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["python"], timeout=60)
+        mock_popen.return_value = mock_proc
 
         out = run_backtest("while True: pass")
         assert out["success"] is False
@@ -54,57 +54,70 @@ class TestRunBacktest:
         assert "60s" in out["error"]
 
     @patch("backtest_runner.sandbox.platform.system")
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_timeout_expired_windows_kill(self, mock_run, mock_platform):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_timeout_expired_windows_kill(self, mock_popen, mock_platform):
         """On Windows, timeout should attempt proc.kill()."""
         mock_platform.return_value = "Windows"
         mock_proc = MagicMock()
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd=["python"], timeout=60)
-        # After raising, subprocess.run hasn't returned a proc, but we simulate
-        # the code path where proc exists in dir() and is not None
+        mock_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["python"], timeout=60)
+        mock_popen.return_value = mock_proc
+
         out = run_backtest("while True: pass")
         assert out["success"] is False
         assert "timed out" in out["error"]
+        mock_proc.kill.assert_called_once()
 
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_stderr_truncation(self, mock_run):
+    @patch("backtest_runner.sandbox.platform.system")
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_timeout_expired_windows_kill_exception(self, mock_popen, mock_platform):
+        """On Windows, if proc.kill() raises, it should be swallowed."""
+        mock_platform.return_value = "Windows"
+        mock_proc = MagicMock()
+        mock_proc.kill.side_effect = PermissionError("Access denied")
+        mock_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["python"], timeout=60)
+        mock_popen.return_value = mock_proc
+
+        out = run_backtest("while True: pass")
+        assert out["success"] is False
+        assert "timed out" in out["error"]
+        mock_proc.kill.assert_called_once()
+
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_stderr_truncation(self, mock_popen):
         """Very long stderr should be truncated to last 2000 chars."""
         mock_proc = MagicMock()
         mock_proc.returncode = 1
-        mock_proc.stderr = "x" * 5000
-        mock_proc.stdout = ""
-        mock_run.return_value = mock_proc
+        mock_proc.communicate.return_value = ("", "x" * 5000)
+        mock_popen.return_value = mock_proc
 
         out = run_backtest("bad")
         assert len(out["error"]) == 2000
         assert out["error"] == "x" * 2000
 
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_stdout_truncation(self, mock_run):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_stdout_truncation(self, mock_popen):
         """Very long stdout should be truncated to last 1000 chars."""
         mock_proc = MagicMock()
         mock_proc.returncode = 1
-        mock_proc.stderr = "err"
-        mock_proc.stdout = "y" * 3000
-        mock_run.return_value = mock_proc
+        mock_proc.communicate.return_value = ("y" * 3000, "err")
+        mock_popen.return_value = mock_proc
 
         out = run_backtest("bad")
         assert len(out["stdout"]) == 1000
         assert out["stdout"] == "y" * 1000
 
     @patch("backtest_runner.sandbox.platform.system")
-    @patch("backtest_runner.sandbox.subprocess.run")
-    def test_windows_creationflags(self, mock_run, mock_platform):
+    @patch("backtest_runner.sandbox.subprocess.Popen")
+    def test_windows_creationflags(self, mock_popen, mock_platform):
         """On Windows, CREATE_NEW_PROCESS_GROUP should be passed."""
         mock_platform.return_value = "Windows"
         mock_proc = MagicMock()
         mock_proc.returncode = 0
-        mock_proc.stderr = ""
-        mock_proc.stdout = ""
-        mock_run.return_value = mock_proc
+        mock_proc.communicate.return_value = ("", "")
+        mock_popen.return_value = mock_proc
 
         run_backtest("results = {}")
-        call_kwargs = mock_run.call_args.kwargs
+        call_kwargs = mock_popen.call_args.kwargs
         assert call_kwargs["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
 
 

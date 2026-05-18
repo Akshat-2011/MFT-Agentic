@@ -34,5 +34,3 @@ def search_fx_papers(query: str, max_results: int = 3) -> str:
                     continue
             logger.warning("arXiv search failed: %s", err_str[:200])
             return f"arXiv search unavailable: {err_str[:200]}"
-
-    return "arXiv search unavailable: rate limited after retries"

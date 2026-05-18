@@ -18,8 +18,6 @@ with open(r'{result_path}', 'w') as f:
 
         # Windows-specific: create new process group so we can kill the tree on timeout
         kwargs = {
-            "capture_output": True,
-            "text": True,
             "cwd": tmpdir,
             "env": {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         }
@@ -27,17 +25,20 @@ with open(r'{result_path}', 'w') as f:
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 ["python", str(script_path)],
-                timeout=timeout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
                 **kwargs,
             )
+            stdout, stderr = proc.communicate(timeout=timeout)
 
             if proc.returncode != 0:
                 return {
                     "success": False,
-                    "error": proc.stderr[-2000:],
-                    "stdout": proc.stdout[-1000:],
+                    "error": stderr[-2000:],
+                    "stdout": stdout[-1000:],
                 }
 
             if result_path.exists():
@@ -48,12 +49,12 @@ with open(r'{result_path}', 'w') as f:
                 return {
                     "success": False,
                     "error": "Script completed but no results.json was written.",
-                    "stdout": proc.stdout[-1000:],
+                    "stdout": stdout[-1000:],
                 }
 
         except subprocess.TimeoutExpired:
             # On Windows, kill the entire process group to prevent orphaned Python processes
-            if platform.system() == "Windows" and 'proc' in dir() and proc is not None:
+            if platform.system() == "Windows" and proc is not None:
                 try:
                     proc.kill()
                 except Exception:

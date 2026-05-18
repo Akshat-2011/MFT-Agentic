@@ -105,3 +105,21 @@ def test_planner_node_vague_query(mock_get_llm):
     assert "validation_error" in result
     assert "too vague" in result["validation_error"]
     assert result["pipeline_stopped"] is True
+
+
+@patch("agents.planner.invoke_with_retry")
+def test_planner_node_llm_failure(mock_invoke):
+    mock_invoke.side_effect = Exception("API down")
+    state = {"raw_query": "EURUSD momentum"}
+    result = planner_node(state)
+    assert "pipeline_stopped" in result
+    assert "Planner LLM unavailable" in result["validation_error"]
+
+
+def test_extract_currencies_from_pairs_nonstandard():
+    from agents.planner import _extract_currencies_from_pairs
+    # Non-6-char pair should fall back to keyword search
+    result = _extract_currencies_from_pairs(["USDEURJPY"])
+    assert "EUR" in result
+    assert "JPY" in result
+    assert "USD" in result

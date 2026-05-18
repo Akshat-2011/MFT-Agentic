@@ -164,3 +164,16 @@ def test_parse_single_returns_structured(mock_get_llm):
     result = _parse_single("theme", "tavily", "raw")
     assert result["source_type"] == "tavily"
     assert result["relevant_facts"] == ["f1"]
+
+
+@patch("agents.source_parser._parse_single")
+@patch("agents.source_parser.search_macro_context")
+def test_parse_loop_exception(mock_tavily, mock_parse_single):
+    mock_tavily.return_value = "web text"
+    mock_parse_single.side_effect = Exception("parse boom")
+    state = {
+        "research_plan": {"theme": "test", "data_sources_needed": ["tavily"]},
+        "data_request": {"tavily_queries": ["q"]},
+    }
+    result = source_parser_node(state)
+    assert "Parsing failed" in result["parsed_sources"][0]["relevant_facts"][0]

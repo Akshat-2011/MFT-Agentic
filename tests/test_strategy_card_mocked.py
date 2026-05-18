@@ -87,3 +87,23 @@ def test_strategy_card_preserves_all_fields(mock_get_llm):
     assert pr["loop_exit_reason"] == "pass"
     assert pr["attempt"] == 1
     assert pr["strategy_versions"] == [{"pair": "EURUSD"}]
+
+
+@patch("agents.strategy_card.invoke_with_retry")
+def test_strategy_card_fallback_on_llm_error(mock_invoke):
+    mock_invoke.side_effect = Exception("API down")
+    state = {
+        "current_strategy_spec": {"pair": "EURUSD", "signal_type": "momentum", "entry_condition": "x", "exit_condition": "y", "stop_loss": "20 pips", "trading_sessions": ["London"]},
+        "current_backtest_results": {"sharpe_ratio": 1.5, "max_drawdown_pct": 5.0, "win_rate": 0.5, "total_trades": 10, "profit_factor": 1.2},
+        "hypothesis": {"title": "H1", "rationale": "R1"},
+        "critique_history": [{"verdict": "PASS", "reasoning": "ok"}],
+        "strategy_versions": [{"pair": "EURUSD"}],
+        "human_decision_gate2": "approve",
+        "attempt": 1,
+        "backtest_code": "",
+        "backtest_error": "",
+        "loop_exit_reason": "pass",
+    }
+    result = strategy_card_node(state)
+    assert "Fallback" in result["strategy_card"]
+    assert result["pipeline_results"][0]["approved"] is True

@@ -242,3 +242,12 @@ def test_designer_no_critique_history(mock_get_llm):
     state = {"hypothesis": {"title": "H1"}, "attempt": 0, "critique_history": []}
     result = strategy_designer_node(state)
     assert "current_strategy_spec" in result
+
+
+@patch("agents.strategy_designer.invoke_with_retry")
+def test_designer_llm_failure(mock_invoke):
+    mock_invoke.side_effect = Exception("API down")
+    state = {"hypothesis": {"title": "H1"}, "attempt": 0}
+    result = strategy_designer_node(state)
+    assert result["loop_exit_reason"] == "llm_unavailable"
+    assert "backtest_error" in result

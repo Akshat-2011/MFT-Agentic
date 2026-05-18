@@ -210,6 +210,80 @@ def test_stdout_logging_on_retry(mock_get_llm, mock_run_backtest):
     assert result["backtest_error"] == ""
 
 
+# ── Exception paths (invoke_with_retry failure) ───────────────────
+
+@patch("agents.backtest.invoke_with_retry")
+def test_initial_llm_call_failure(mock_invoke):
+    mock_invoke.side_effect = Exception("API down")
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+    assert "Backtest LLM unavailable" in result["backtest_error"]
+
+
+@patch("agents.backtest.run_backtest")
+@patch("agents.backtest.invoke_with_retry")
+def test_retry_llm_failure_after_zero_trades(mock_invoke, mock_run_backtest):
+    mock_run_backtest.return_value = {
+        "success": True,
+        "results": {
+            "sharpe_ratio": 0, "max_drawdown_pct": 0, "win_rate": 0,
+            "profit_factor": 0, "total_trades": 0, "avg_hold_hours": 0,
+            "gross_pnl_pips": 0, "net_pnl_pips_after_costs": 0,
+            "by_session": {}, "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
+            "equity_curve_data": [],
+        },
+        "error": "",
+    }
+    # First call succeeds, retry call fails
+    mock_invoke.side_effect = [MockResponse(VALID_SIGNAL_CODE), Exception("API down")]
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+    assert "Retry LLM unavailable" in result["backtest_error"]
+
+
+@patch("agents.backtest.run_backtest")
+@patch("agents.backtest.invoke_with_retry")
+def test_retry_llm_failure_after_loop_check(mock_invoke, mock_run_backtest):
+    mock_run_backtest.return_value = {
+        "success": True,
+        "results": {
+            "sharpe_ratio": 1.0, "max_drawdown_pct": 5.0, "win_rate": 0.5,
+            "profit_factor": 1.2, "total_trades": 10, "avg_hold_hours": 2.0,
+            "gross_pnl_pips": 50.0, "net_pnl_pips_after_costs": 47.0,
+            "by_session": {"London": {"sharpe": 1.0, "trades": 10}},
+            "in_sample_sharpe": 1.1, "out_of_sample_sharpe": 0.9,
+            "equity_curve_data": [],
+        },
+        "error": "",
+    }
+    # First call returns loop code, retry call fails
+    mock_invoke.side_effect = [MockResponse(LOOP_SIGNAL_CODE), Exception("API down")]
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+    assert "Retry LLM unavailable" in result["backtest_error"]
+
+
+@patch("agents.backtest.run_backtest")
+@patch("agents.backtest.invoke_with_retry")
+def test_retry_llm_failure_after_sandbox_fail(mock_invoke, mock_run_backtest):
+    fail_result = {"success": False, "error": "SyntaxError", "results": {}}
+    mock_run_backtest.return_value = fail_result
+    # First call succeeds, retry call fails
+    mock_invoke.side_effect = [MockResponse(VALID_SIGNAL_CODE), Exception("API down")]
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+    assert "Retry LLM unavailable" in result["backtest_error"]
+
+
+@patch("agents.backtest.invoke_with_retry")
+def test_retry_llm_failure_after_syntax_check(mock_invoke):
+    # First call returns broken code (syntax error), retry call fails
+    mock_invoke.side_effect = [MockResponse(BROKEN_SIGNAL_CODE), Exception("API down")]
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+    assert "Retry LLM unavailable" in result["backtest_error"]
+
+
 @patch("agents.backtest.get_llm")
 def test_loop_check_retry_syntax_fail(mock_get_llm):
     """First response has loop; retry still has syntax error."""

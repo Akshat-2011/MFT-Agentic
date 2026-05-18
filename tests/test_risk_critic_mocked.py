@@ -278,3 +278,19 @@ def test_with_backtest_error(mock_get_llm):
     }
     result = risk_critic_node(state)
     assert result["critique_history"][0]["verdict"] == "FAIL"
+
+
+@patch("agents.risk_critic.invoke_with_retry")
+def test_llm_failure_fallback(mock_invoke):
+    mock_invoke.side_effect = Exception("API down")
+    state = {
+        "current_strategy_spec": {},
+        "current_backtest_results": {"sharpe_ratio": 0},
+        "attempt": 2,
+        "backtest_error": "",
+        "critique_history": [{"verdict": "FAIL", "specific_issues": [], "reasoning": "prev"}],
+    }
+    result = risk_critic_node(state)
+    assert len(result["critique_history"]) == 2
+    assert result["critique_history"][1]["verdict"] == "PASS"
+    assert "LLM_UNAVAILABLE" in result["critique_history"][1]["specific_issues"][0]["issue"]

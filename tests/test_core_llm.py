@@ -2,11 +2,11 @@
 
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import pytest
 
-from core.llm import strip_markdown_fences, extract_json_object, get_llm
+from core.llm import strip_markdown_fences, extract_json_object, get_llm, _is_transient_error, invoke_with_retry
 
 
 # ── strip_markdown_fences ─────────────────────────────────────────
@@ -104,3 +104,77 @@ class TestGetLlm:
             get_llm(temperature=0.5)
             call_kwargs = mock_cls.call_args.kwargs
             assert call_kwargs["temperature"] == 0.5
+
+
+# ── _is_transient_error ───────────────────────────────────────────
+
+class TestIsTransientError:
+    def test_provider_error(self):
+        assert _is_transient_error(Exception("provider returned error")) is True
+
+    def test_502_503_504(self):
+        assert _is_transient_error(Exception("502 Bad Gateway")) is True
+        assert _is_transient_error(Exception("503 Service Unavailable")) is True
+        assert _is_transient_error(Exception("504 Gateway Timeout")) is True
+
+    def test_connection_timeout(self):
+        assert _is_transient_error(Exception("connection reset")) is True
+        assert _is_transient_error(Exception("timeout")) is True
+
+    def test_rate_limit(self):
+        assert _is_transient_error(Exception("rate limit exceeded")) is True
+        assert _is_transient_error(Exception("too many requests")) is True
+
+    def test_httpx(self):
+        import httpx
+        assert _is_transient_error(httpx.ConnectError("fail")) is True
+
+    def test_exception_with_code_attribute(self):
+        class CodedExc(Exception):
+            def __init__(self, msg, code):
+                super().__init__(msg)
+                self.code = code
+        assert _is_transient_error(CodedExc("bad gateway", 502)) is True
+        assert _is_transient_error(CodedExc("rate limit", 429)) is True
+        assert _is_transient_error(CodedExc("server error", 500)) is False
+
+    def test_non_transient(self):
+        assert _is_transient_error(Exception("invalid api key")) is False
+        assert _is_transient_error(Exception("random failure")) is False
+
+
+# ── invoke_with_retry ─────────────────────────────────────────────
+
+class TestInvokeWithRetry:
+    def test_success_on_first_attempt(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = {"content": "ok"}
+        result = invoke_with_retry(mock_llm, [{"role": "user", "content": "hi"}], max_retries=1)
+        assert result == {"content": "ok"}
+        assert mock_llm.invoke.call_count == 1
+
+    @patch("core.llm.time.sleep")
+    def test_retries_on_transient_error(self, mock_sleep):
+        mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = [
+            Exception("502 Bad Gateway"),
+            {"content": "ok"},
+        ]
+        result = invoke_with_retry(mock_llm, [{"role": "user", "content": "hi"}], max_retries=2)
+        assert result == {"content": "ok"}
+        assert mock_llm.invoke.call_count == 2
+
+    @patch("core.llm.time.sleep")
+    def test_raises_after_exhaustion(self, mock_sleep):
+        mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = Exception("502 Bad Gateway")
+        with pytest.raises(Exception, match="502 Bad Gateway"):
+            invoke_with_retry(mock_llm, [{"role": "user", "content": "hi"}], max_retries=1)
+        assert mock_llm.invoke.call_count == 2  # initial + 1 retry
+
+    def test_no_retry_on_non_transient(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = Exception("invalid api key")
+        with pytest.raises(Exception, match="invalid api key"):
+            invoke_with_retry(mock_llm, [{"role": "user", "content": "hi"}], max_retries=3)
+        assert mock_llm.invoke.call_count == 1
