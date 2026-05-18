@@ -188,3 +188,42 @@ def test_backtest_node_zero_trade_retry(mock_get_llm, mock_run_backtest):
     assert mock_get_llm.return_value.call_count == 2
     assert result["backtest_error"] == ""
     assert result["current_backtest_results"]["total_trades"] > 0
+
+
+@patch("agents.backtest.run_backtest")
+@patch("agents.backtest.get_llm")
+def test_backtest_node_preserves_session_metrics(mock_get_llm, mock_run_backtest):
+    """Session-level metrics from sandbox are passed through correctly."""
+    mock_get_llm.return_value = MockLLM([VALID_SIGNAL_CODE])
+
+    session_result = {
+        "success": True,
+        "results": {
+            "sharpe_ratio": 1.5,
+            "max_drawdown_pct": 5.0,
+            "win_rate": 0.5,
+            "profit_factor": 1.2,
+            "total_trades": 10,
+            "avg_hold_hours": 2.0,
+            "gross_pnl_pips": 50.0,
+            "net_pnl_pips_after_costs": 47.0,
+            "by_session": {
+                "London": {"sharpe": 1.2, "trades": 6},
+                "NY": {"sharpe": 0.8, "trades": 4},
+            },
+            "in_sample_sharpe": 1.1,
+            "out_of_sample_sharpe": 0.9,
+            "equity_curve_data": [],
+        },
+        "error": "",
+    }
+    mock_run_backtest.return_value = session_result
+
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+
+    assert result["backtest_error"] == ""
+    bt = result["current_backtest_results"]
+    assert bt["by_session"]["London"]["sharpe"] == 1.2
+    assert bt["by_session"]["NY"]["sharpe"] == 0.8
+    assert bt["by_session"]["London"]["trades"] == 6

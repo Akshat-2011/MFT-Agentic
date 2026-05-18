@@ -173,7 +173,13 @@ else:
     by_session = {{}}
     for s in set(t["entry_session"] for t in trades):
         sp = [t["pnl"] for t in trades if t["entry_session"] == s]
-        by_session[s] = {{"sharpe": 0, "trades": len(sp)}}
+        session_sharpe = 0
+        if len(sp) > 1:
+            session_rets = [p / initial_capital for p in sp]
+            std = np.std(session_rets)
+            if std > 0:
+                session_sharpe = (np.mean(session_rets) / std) * np.sqrt(252 * 24)
+        by_session[s] = {{"sharpe": round(session_sharpe, 2), "trades": len(sp)}}
 
     is_cutoff = int(len(trades) * 0.7)
     is_trades = trades[:is_cutoff]

@@ -120,6 +120,33 @@ def test_backtest_node_live_usdjpy():
     )
 
 
+@pytest.mark.timeout(120)
+def test_backtest_node_session_metrics():
+    """Verify by_session Sharpe is computed, not hardcoded to 0."""
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        pytest.skip("OPENROUTER_API_KEY not set")
+
+    state = _make_eurusd_state()
+
+    try:
+        result = backtest_node(state)
+    except Exception as exc:
+        pytest.skip(f"LLM or sandbox invocation failed: {exc}")
+
+    validated = BacktestResults(**result["current_backtest_results"])
+
+    # Must have session breakdown
+    assert validated.by_session, "by_session should not be empty"
+
+    # At least one session should have a non-zero Sharpe if overall is non-zero
+    if validated.sharpe_ratio > 0:
+        session_sharpes = [v["sharpe"] for v in validated.by_session.values()]
+        assert any(s > 0 for s in session_sharpes), (
+            f"Overall sharpe={validated.sharpe_ratio} but all session sharpes are 0. "
+            f"Session data: {validated.by_session}"
+        )
+
+
 # ── fallback / failure-scenario tests ─────────────────────────────
 #
 # NOTE: Testing the "persistent failure -> zeroed metrics" fallback path
