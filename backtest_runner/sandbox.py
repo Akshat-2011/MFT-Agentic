@@ -44,7 +44,7 @@ with open(r'{result_path}', 'w') as f:
             if result_path.exists():
                 import json
                 results = json.loads(result_path.read_text())
-                return {"success": True, "results": results, "error": ""}
+                return {"success": True, "results": results, "error": "", "stdout": stdout[-2000:]}
             else:
                 return {
                     "success": False,

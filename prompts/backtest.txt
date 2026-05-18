@@ -58,10 +58,12 @@ You must define these functions:
 After setting df['signal'], you MUST verify signals exist. Add this exact code at the end of generate_signals BEFORE the return statement:
 
 ```python
+df['signal'] = df['signal'].fillna(0).astype(int)
 if df['signal'].abs().sum() == 0:
     # Fallback: very lenient condition to guarantee some trades
     df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
     df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+    df['signal'] = df['signal'].fillna(0).astype(int)
 ```
 
 --- RESPONSE FORMAT ---

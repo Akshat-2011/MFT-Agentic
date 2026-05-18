@@ -138,9 +138,11 @@ ZERO-TRADE RECOVERY - you MUST take aggressive action:
 3. REPLACE an AND-only condition with an OR branch (e.g., (RSI < 30) | (Close < LowerBand))
 4. Ensure the session filter covers at least 6 hours per day
 5. Add this self-check at the end of generate_signals BEFORE returning:
+   df['signal'] = df['signal'].fillna(0).astype(int)
    if df['signal'].abs().sum() == 0:
        df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
        df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+       df['signal'] = df['signal'].fillna(0).astype(int)
 
 ABSOLUTE RULES - your code WILL be rejected if you violate any of these:
 1. NEVER use `while` loops or `for` loops over DataFrames.

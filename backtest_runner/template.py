@@ -39,6 +39,9 @@ df.dropna(inplace=True)
 df = compute_indicators(df)
 df = generate_signals(df)
 
+# Sanitize signal column: NaN values break the fallback check and the engine loop
+df['signal'] = df['signal'].fillna(0).astype(int)
+
 # --- post-signal diagnostics ---
 total_signals = int(df['signal'].abs().sum())
 long_signals = int((df['signal'] == 1).sum())
@@ -54,6 +57,8 @@ if df['signal'].abs().sum() == 0:
     df['signal'] = 0
     df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
     df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+    # Re-sanitize after fallback
+    df['signal'] = df['signal'].fillna(0).astype(int)
 
 # --- config ---
 initial_capital = 10000.0
@@ -129,8 +134,11 @@ else:
 FILTERS = globals().get("FILTERS", [])
 TRADING_SESSIONS = globals().get("TRADING_SESSIONS", [])
 
-# Normalize session names for case-insensitive matching
-_TRADING_SESSIONS_LOWER = [s.lower().strip() for s in TRADING_SESSIONS]
+# Normalize session names: split on underscores, hyphens, and spaces so
+# "NY-London Overlap" and "NY_London_Overlap" both match.
+_TRADING_SESSIONS_LOWER = []
+for s in TRADING_SESSIONS:
+    _TRADING_SESSIONS_LOWER.extend(s.lower().strip().replace('-', ' ').replace('_', ' ').split())
 
 def passes_filters(row, session):
     session_parts = [p.lower() for p in session.split("_")]
@@ -143,7 +151,7 @@ def passes_filters(row, session):
             if row.name.weekday() >= 5:
                 return False
         if "session" in fl:
-            allowed = [p.strip().lower() for p in f.replace("session:", "").split(",")]
+            allowed = [p.strip().lower() for p in f.replace("session:", "").replace('-', ' ').replace('_', ' ').split()]
             if not any(part in allowed for part in session_parts):
                 return False
     return True
