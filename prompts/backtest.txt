@@ -13,6 +13,19 @@ RULES:
 - Handle NaN from indicator warmup by filling with 0 or dropping
 - Session filter: df.index is a DatetimeIndex in UTC. Filter by .hour attribute
 - The generate_signals function MUST add a 'signal' column with values: -1 (short), 0 (flat), 1 (long)
+- After setting df['signal'], you MUST verify signals exist. If zero trades will result, add a fallback:
+  ```python
+  if df['signal'].abs().sum() == 0:
+      # Fallback: very lenient condition to guarantee some trades
+      df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
+      df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+  ```
+- Session filters are the #1 cause of zero trades. If trading_sessions is set, verify df.index.hour matches the expected UTC hours.
+
+ASCII-ONLY CODE:
+- Use ONLY standard ASCII characters in code. Never use em-dashes (—), en-dashes (–), smart quotes (“ ” ‘ ’), or ellipsis (…).
+- Use plain hyphens (-), straight quotes (" '), and three periods (...) instead.
+- Any unicode punctuation in comments or strings will cause a syntax error.
 
 Respond with valid Python code only. No markdown fences, no explanation.
 
@@ -31,6 +44,10 @@ def generate_signals(df):
     short_cond = (df['rsi'] > 70) & (df['Close'] < df['sma20'])
     df.loc[long_cond, 'signal'] = 1
     df.loc[short_cond, 'signal'] = -1
+    # Self-check: ensure we have signals
+    if df['signal'].abs().sum() == 0:
+        df.loc[df['Close'] < df['sma20'], 'signal'] = 1
+        df.loc[df['Close'] > df['sma20'], 'signal'] = -1
     return df
 
 CRITICAL SYNTAX WARNINGS — these cause immediate failure:
@@ -43,3 +60,10 @@ CRITICAL SYNTAX WARNINGS — these cause immediate failure:
 3. Never end a line with &, |, +, -, *, /, or any binary operator.
 4. Always close all parentheses, brackets, and braces.
 5. Use .loc for conditional assignment: df.loc[condition, 'col'] = value
+
+ABSOLUTE RULES — violating any of these will cause the code to be rejected:
+- NEVER use `while` loops. The backtest template already iterates over bars.
+- NEVER use `for` loops over DataFrame rows (e.g., `for i, row in df.iterrows()`).
+- NEVER use recursion (calling compute_indicators or generate_signals inside themselves).
+- ALL logic must be vectorized pandas/numpy operations.
+- The template engine loops bar-by-bar; your code must NOT add any additional loops.

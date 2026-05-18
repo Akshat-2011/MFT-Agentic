@@ -86,6 +86,17 @@ class TestShouldContinueAfterCritic:
         }
         assert should_continue_after_critic(state) == "human_gate_2"
 
+    def test_verdict_fail_stuck_loop_at_max_attempts_returns_human_gate_2(self):
+        state = {
+            "critique_history": [
+                {"verdict": "FAIL", "specific_issues": [{"issue": "same_issue"}]},
+                {"verdict": "FAIL", "specific_issues": [{"issue": "same_issue"}]},
+                {"verdict": "FAIL", "specific_issues": [{"issue": "same_issue"}]},
+            ],
+            "attempt": 3,
+        }
+        assert should_continue_after_critic(state) == "human_gate_2"
+
     def test_verdict_conditional_returns_human_gate_2(self):
         state = {
             "critique_history": [{"verdict": "CONDITIONAL", "specific_issues": []}],

@@ -6,13 +6,55 @@ from core.config import LANGSMITH_TRACING, LANGSMITH_PROJECT
 
 
 def strip_markdown_fences(text: str) -> str:
-    """Strip markdown code fences (```json ... ```) from LLM output."""
+    """Strip markdown code fences (```json ... ```) from LLM output.
+
+    Handles trailing text after the closing fence by extracting only the
+    content between the first opening fence and the first closing fence.
+    If no fences are found, returns the text stripped.
+    """
     text = text.strip()
-    # Remove opening fence with optional language tag
-    text = re.sub(r'^```(?:\w+)?\n?', '', text)
-    # Remove closing fence
-    text = re.sub(r'\n?```$', '', text)
+    # Extract content between first opening and first closing fence
+    match = re.search(r'^```(?:\w+)?\s*\n?(.*?)\n?```', text, re.DOTALL)
+    if match:
+        return match.group(1).strip()
     return text.strip()
+
+
+def extract_json_object(text: str) -> str:
+    """Extract the first top-level JSON object from a string.
+
+    Useful when an LLM returns valid JSON followed by explanatory text.
+    Uses brace counting to find the matching closing brace.
+    """
+    text = text.strip()
+    start = text.find('{')
+    if start == -1:
+        return text  # No JSON object found, let caller handle it
+
+    brace_count = 0
+    in_string = False
+    escape_next = False
+
+    for i, ch in enumerate(text[start:], start=start):
+        if escape_next:
+            escape_next = False
+            continue
+        if ch == '\\':
+            escape_next = True
+            continue
+        if ch == '"' and not escape_next:
+            in_string = not in_string
+            continue
+        if not in_string:
+            if ch == '{':
+                brace_count += 1
+            elif ch == '}':
+                brace_count -= 1
+                if brace_count == 0:
+                    return text[start:i + 1]
+
+    # Unbalanced braces — return from start to end and let json.loads fail cleanly
+    return text[start:]
 
 
 def get_llm(temperature: float = 0.0) -> ChatOpenAI:

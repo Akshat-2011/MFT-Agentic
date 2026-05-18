@@ -24,7 +24,49 @@ CRITICAL RULES:
 - Use only: Open, High, Low, Close, Volume columns and standard indicators (SMA, EMA, RSI, ATR, Bollinger Bands)
 - All indicator parameters must be specified numerically
 - stop_loss must include a specific numeric value
-- If this is a RETRY attempt, only modify the specific components flagged in the critique. Keep everything else unchanged.
+
+ZERO-TRADE RECOVERY — READ THIS FIRST IF ATTEMPT >= 2 OR CRITIQUE MENTIONS "zero trades":
+If a previous attempt produced zero trades (total_trades = 0 or < 20), the entry logic is TOO RESTRICTIVE. 
+You MUST take aggressive action:
+1. REMOVE at least one filter (drop ATR filter, widen session window, or remove RSI bounds)
+2. WIDEN threshold bounds by 50% (e.g., if RSI < 30, change to RSI < 40)
+3. REPLACE an AND-only condition with an OR branch (e.g., (RSI < 30) | (Close < LowerBand))
+4. Ensure the session filter covers at least 6 hours per day
+5. DO NOT make tiny tweaks — REBUILD the entry_condition from scratch
+
+If attempt >= 2 and prior attempt had < 20 trades, you MUST:
+- Drop ALL filters list items (set filters: [])
+- Drop ATR/volatility bounds from entry_condition
+- Use only price action + ONE indicator for entry
+- Keep stop_loss and exit_condition simple (e.g., "time-based exit after 8h")
+
+ZERO-TRADE PREVENTION CHECKLIST (verify before returning JSON):
+- If attempt >= 2, your entry_condition must NOT contain more than 2 AND clauses.
+- If attempt >= 2, your entry_condition must contain at least one OR branch.
+- trading_hours_utc must cover at least 6 contiguous hours per day.
+- session filters in generate_signals must use df.index.hour correctly (UTC hours).
+
+EXAMPLES OF ENTRY CONDITIONS THAT ACTUALLY PRODUCE TRADES (~50-200/year on hourly data):
+
+Example A — Simple mean reversion:
+entry_condition: "(df['Close'] < df['LowerBand']) | (df['RSI'] < 35)"
+trading_sessions: ["London", "NY"]
+trading_hours_utc: ["07:00-22:00"]
+
+Example B — Simple momentum breakout:
+entry_condition: "df['Close'] > df['SMA20'] + 1.5 * df['ATR']"
+trading_sessions: ["London", "NY-London Overlap", "NY"]
+trading_hours_utc: ["07:00-22:00"]
+
+Example C — RSI oversold with session:
+entry_condition: "(df['RSI'] < 40) & (df['Close'] > df['SMA20'])"
+trading_sessions: ["London"]
+trading_hours_utc: ["07:00-16:00"]
+
+Example D — Bollinger + price (most lenient):
+entry_condition: "df['Close'] < df['LowerBand']"
+trading_sessions: ["London", "NY"]
+trading_hours_utc: ["07:00-22:00"]
 
 DESIGN GUIDELINES FOR PASSING RISK REVIEW:
 - Target profit factor > 1.0 (gross wins > gross losses)
@@ -45,6 +87,7 @@ SESSION FILTER IMPLEMENTATION (CRITICAL):
   df.loc[long_condition & london_hours, 'signal'] = 1
   df.loc[short_condition & london_hours, 'signal'] = -1
 - Do NOT rely solely on the backtest template's passes_filters function — filter in generate_signals
+- WARNING: Session filters are the #1 cause of zero trades. If trading_sessions is set, verify df.index.hour matches the expected UTC hours.
 
 COOLDOWN PERIOD (CRITICAL):
 - After a trade exits, wait at least 4 bars (4 hours) before the next entry

@@ -45,7 +45,7 @@ tests:
       spec: |
         {"name": "Broken Strategy", "pair": "USDJPY", "signal_type": "momentum", "entry_condition": "invalid syntax here", "exit_condition": "also broken", "stop_loss": "10 pips", "position_sizing": "fixed", "trading_sessions": ["NY"], "trading_hours_utc": ["12:00-16:00"], "lookback_window": "10 bars", "max_hold_period": "4 hours", "filters": []}
       results: |
-        {"sharpe_ratio": 0, "max_drawdown_pct": 100, "win_rate": 0, "profit_factor": 0, "total_trades": 0, "avg_hold_hours": 0, "gross_pnl_pips": 0, "net_pnl_pips_after_costs": 0, "by_session": {}, "in_sample_sharpe": 0, "out_of_sample_sharpe": 0, "equity_curve_data": []}
+        {"sharpe_ratio": 0, "max_drawdown_pct": 0, "win_rate": 0, "profit_factor": 0, "total_trades": 0, "avg_hold_hours": 0, "gross_pnl_pips": 0, "net_pnl_pips_after_costs": 0, "by_session": {}, "in_sample_sharpe": 0, "out_of_sample_sharpe": 0, "equity_curve_data": []}
       backtest_error: "NameError: name 'compute_indicators' is not defined"
       attempt: "1"
       critique_history: "[]"

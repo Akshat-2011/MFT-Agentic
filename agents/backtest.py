@@ -20,6 +20,24 @@ def _strip_code_fences(code: str) -> str:
     return code
 
 
+def _sanitize_code(code: str) -> str:
+    """Replace unicode smart punctuation with ASCII equivalents to prevent SyntaxError."""
+    replacements = {
+        '\u2014': '--',   # em-dash
+        '\u2013': '-',    # en-dash
+        '\u201c': '"',    # left double quotation mark
+        '\u201d': '"',    # right double quotation mark
+        '\u2018': "'",    # left single quotation mark
+        '\u2019': "'",    # right single quotation mark
+        '\u201a': ',',    # single low-9 quotation mark
+        '\u201e': '"',    # double low-9 quotation mark
+        '\u2026': '...',  # horizontal ellipsis
+    }
+    for bad, good in replacements.items():
+        code = code.replace(bad, good)
+    return code
+
+
 def _syntax_check(code: str) -> tuple[bool, str]:
     """Pre-flight syntax validation using Python's compile()."""
     try:
@@ -32,6 +50,32 @@ def _syntax_check(code: str) -> tuple[bool, str]:
         context = '\n'.join(f"  {i+1}: {lines[i]}" for i in range(start, end))
         msg = f"SyntaxError at line {e.lineno}: {e.msg}\n{context}"
         return False, msg
+
+
+def _loop_check(code: str) -> tuple[bool, str]:
+    """Pre-flight check: ban while loops, recursion, and unbounded iteration.
+
+    The backtest template already loops over bars; user code must be pure
+    vectorized pandas/numpy.  Any additional loop is a risk of hanging.
+    """
+    import re
+    lines = code.split('\n')
+
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip().lower()
+        # Detect while loops
+        if re.match(r'\s*while\s+', line):
+            return False, f"Line {i}: 'while' loops are forbidden — use vectorized operations only."
+        # Detect for-loops that iterate over DataFrames (row-wise iteration)
+        if re.match(r'\s*for\s+.*\s+in\s+df', line):
+            return False, f"Line {i}: Row-wise 'for' loops over DataFrames are forbidden — use vectorized operations only."
+        # Detect recursive calls to compute_indicators / generate_signals
+        if 'compute_indicators(' in stripped and not stripped.startswith('def '):
+            return False, f"Line {i}: Recursive call to compute_indicators is forbidden."
+        if 'generate_signals(' in stripped and not stripped.startswith('def '):
+            return False, f"Line {i}: Recursive call to generate_signals is forbidden."
+
+    return True, ""
 
 
 def _build_retry_prompt(error: str, code: str, spec: dict) -> str:
@@ -61,6 +105,26 @@ Original strategy spec:
 Fix the code. Return ONLY the corrected compute_indicators and generate_signals functions."""
 
 
+def _build_zero_trade_retry_prompt(code: str, spec: dict) -> str:
+    return f"""The backtest code executed successfully but produced ZERO trades.
+This means the entry conditions in generate_signals are never satisfied.
+
+Your code:
+{code}
+
+Original strategy spec:
+{json.dumps(spec, indent=2)}
+
+Debug and fix the signal logic. Common causes:
+- Indicator columns referenced but not created in compute_indicators
+- Boolean conditions are mutually exclusive (e.g., RSI < 30 AND RSI > 70)
+- NaN handling causes all signals to be 0
+- Session filter is too restrictive or incorrectly applied
+- ATR/volatility filter excludes all bars
+
+Return ONLY the corrected compute_indicators and generate_signals functions."""
+
+
 def backtest_node(state: dict) -> dict:
     spec = state["current_strategy_spec"]
     if not isinstance(spec, dict):
@@ -85,6 +149,7 @@ Write the compute_indicators and generate_signals functions."""
     ])
 
     signal_code = _strip_code_fences(response.content)
+    signal_code = _sanitize_code(signal_code)
 
     spec_inject = f"""
 STRATEGY_PAIR = {json.dumps(spec.get("pair", ""))}
@@ -98,7 +163,7 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
 
     signal_code = spec_inject + "\n\n" + signal_code
 
-    # --- Pre-flight syntax check ---
+    # --- Pre-flight checks ---
     pair_clean = spec["pair"].replace("=X", "")
     ok, err_msg = _syntax_check(signal_code)
     if not ok:
@@ -110,6 +175,7 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             {"role": "user", "content": retry_prompt},
         ])
         signal_code = _strip_code_fences(retry_response.content)
+        signal_code = _sanitize_code(signal_code)
         signal_code = spec_inject + "\n\n" + signal_code
         # Re-check syntax after retry
         ok2, err_msg2 = _syntax_check(signal_code)
@@ -117,19 +183,48 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             logger.error("  -> retry syntax check also FAILED | %s", err_msg2.replace('\n', ' | '))
             return _make_failure_result(signal_code, err_msg2)
 
+    ok_loop, loop_msg = _loop_check(signal_code)
+    if not ok_loop:
+        logger.warning("  -> loop check FAILED | %s", loop_msg.replace('\n', ' | '))
+        # Treat loop violation like a syntax error — retry once
+        retry_prompt = _build_retry_prompt(loop_msg, signal_code, spec)
+        retry_response = llm.invoke([
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": retry_prompt},
+        ])
+        signal_code = _strip_code_fences(retry_response.content)
+        signal_code = _sanitize_code(signal_code)
+        signal_code = spec_inject + "\n\n" + signal_code
+        ok2, err_msg2 = _syntax_check(signal_code)
+        ok_loop2, loop_msg2 = _loop_check(signal_code)
+        if not ok2:
+            logger.error("  -> retry syntax check FAILED | %s", err_msg2.replace('\n', ' | '))
+            return _make_failure_result(signal_code, err_msg2)
+        if not ok_loop2:
+            logger.error("  -> retry loop check FAILED | %s", loop_msg2.replace('\n', ' | '))
+            return _make_failure_result(signal_code, loop_msg2)
+
     full_script = build_backtest_script(signal_code, pair_clean)
     result = run_backtest(full_script)
-    logger.info("  -> backtest run | success=%s", result["success"])
+    trades = result.get("results", {}).get("total_trades", 0) if result["success"] else 0
+    logger.info("  -> backtest run | success=%s trades=%d", result["success"], trades)
 
-    if not result["success"]:
-        logger.warning("  -> backtest failed, retrying once | error=%s", result["error"][:200])
-        retry_prompt = _build_retry_prompt(result["error"], signal_code, spec)
+    needs_retry = not result["success"] or (result["success"] and trades == 0)
+
+    if needs_retry:
+        if not result["success"]:
+            logger.warning("  -> backtest failed, retrying once | error=%s", result["error"][:200])
+            retry_prompt = _build_retry_prompt(result["error"], signal_code, spec)
+        else:
+            logger.warning("  -> backtest succeeded but zero trades, retrying once")
+            retry_prompt = _build_zero_trade_retry_prompt(signal_code, spec)
         retry_response = llm.invoke([
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": retry_prompt},
         ])
 
         signal_code = _strip_code_fences(retry_response.content)
+        signal_code = _sanitize_code(signal_code)
         signal_code = spec_inject + "\n\n" + signal_code
 
         # Syntax check retry code too
@@ -140,7 +235,8 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
 
         full_script = build_backtest_script(signal_code, pair_clean)
         result = run_backtest(full_script)
-        logger.info("  -> backtest retry | success=%s", result["success"])
+        trades = result.get("results", {}).get("total_trades", 0) if result["success"] else 0
+        logger.info("  -> backtest retry | success=%s trades=%d", result["success"], trades)
 
     if result["success"]:
         validated = BacktestResults(**result["results"])
@@ -164,7 +260,7 @@ def _make_failure_result(signal_code: str, error: str) -> dict:
     """Return a standardized failure result dict."""
     return {
         "current_backtest_results": {
-            "sharpe_ratio": 0, "max_drawdown_pct": 100,
+            "sharpe_ratio": 0, "max_drawdown_pct": 0,
             "win_rate": 0, "profit_factor": 0, "total_trades": 0,
             "avg_hold_hours": 0, "gross_pnl_pips": 0,
             "net_pnl_pips_after_costs": 0, "by_session": {},

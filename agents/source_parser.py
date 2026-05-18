@@ -88,26 +88,38 @@ def source_parser_node(state: dict) -> dict:
                 logger.warning("  -> fetch %s FAILED: %s", source, e)
                 raw_results[source] = f"Error fetching {source}: {e}"
 
-    # Step 2: Parse each source in parallel
+    # Step 2: Parse sources
+    # Only Tavily (unstructured web text) gets LLM parsing.
+    # All structured sources (fx_data, fred_data, cot_data, arxiv) pass through raw.
     parsed_sources = []
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        futures = {
-            source: executor.submit(_parse_single, theme, source, raw_data)
-            for source, raw_data in raw_results.items()
-        }
-        for source, future in futures.items():
-            try:
-                parsed = future.result()
-                facts = parsed.get("relevant_facts", [])
-                logger.info("  -> parsed %s | facts=%d", source, len(facts))
-                parsed_sources.append(parsed)
-            except Exception as e:
-                logger.warning("  -> parse %s FAILED: %s", source, e)
-                parsed_sources.append({
+    for source, raw_data in raw_results.items():
+        try:
+            if source == "tavily":
+                parsed = _parse_single(theme, source, raw_data)
+            else:
+                # Structured data: split raw text into lines, drop errors/empty lines
+                facts = [
+                    line.strip()
+                    for line in raw_data.split("\n")
+                    if line.strip()
+                    and not line.strip().startswith("Error fetching")
+                ]
+                # Cap length to protect the research node's context window
+                if len(facts) > 50:
+                    facts = facts[:50]
+                parsed = {
                     "source_type": source,
-                    "relevant_facts": [f"Parsing failed: {e}"],
-                    "irrelevant": False,
-                })
+                    "relevant_facts": facts,
+                }
+            facts = parsed.get("relevant_facts", [])
+            logger.info("  -> parsed %s | facts=%d", source, len(facts))
+            parsed_sources.append(parsed)
+        except Exception as e:
+            logger.warning("  -> parse %s FAILED: %s", source, e)
+            parsed_sources.append({
+                "source_type": source,
+                "relevant_facts": [f"Parsing failed: {e}"],
+            })
 
     logger.info("Node | source_parser | done | sources=%d | %.2fs", len(parsed_sources), time.time() - t0)
     return {"parsed_sources": parsed_sources}

@@ -1,7 +1,7 @@
 import json
 import time
 from core.state import StrategySpec
-from core.llm import get_llm, strip_markdown_fences
+from core.llm import get_llm, strip_markdown_fences, extract_json_object
 from langsmith import traceable
 from core.logging_config import get_logger
 
@@ -117,6 +117,16 @@ def strategy_designer_node(state: dict) -> dict:
     if state.get("current_strategy_spec"):
         prev_spec = f"\n\nPrevious strategy spec (modify, don't rewrite):\n{json.dumps(state['current_strategy_spec'], indent=2)}"
 
+    backtest_ctx = ""
+    if state.get("backtest_error"):
+        backtest_ctx = f"""
+\n=== BACKTEST EXECUTION FAILURE ===
+Error: {state['backtest_error'][:500]}
+\nFailed backtest code preview:
+{state.get('backtest_code', '')[:800]}
+=== END BACKTEST CONTEXT ===
+"""
+
     prompt = f"""Hypothesis:
 {json.dumps(hypothesis, indent=2)}
 
@@ -126,7 +136,7 @@ Attempt: {attempt} of 3
 
 Critique History:
 {critique_ctx}
-{retry_ctx}{prev_spec}
+{retry_ctx}{prev_spec}{backtest_ctx}
 
 Generate the strategy specification JSON."""
 
@@ -138,7 +148,25 @@ Generate the strategy specification JSON."""
         {"role": "user", "content": prompt},
     ])
 
-    parsed = json.loads(strip_markdown_fences(response.content))
+    raw_content = response.content
+    cleaned = strip_markdown_fences(raw_content)
+
+    # Try direct JSON parse first
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        logger.warning("Node | strategy_designer | JSON parse failed, attempting fallback extraction | error=%s", str(exc)[:200])
+        # Fallback: extract first JSON object using brace counting
+        extracted = extract_json_object(cleaned)
+        try:
+            parsed = json.loads(extracted)
+        except json.JSONDecodeError as exc2:
+            logger.error("Node | strategy_designer | JSON fallback extraction also failed | error=%s | raw_preview=%s", str(exc2)[:200], raw_content[:500])
+            return {
+                "loop_exit_reason": "llm_json_error",
+                "attempt": attempt,
+                "backtest_error": f"LLM returned invalid JSON: {str(exc2)[:300]}",
+            }
 
     if parsed.get("cannot_fix"):
         logger.warning("Node | strategy_designer | cannot_fix flag set")

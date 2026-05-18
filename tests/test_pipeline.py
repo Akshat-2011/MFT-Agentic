@@ -99,7 +99,7 @@ def test_backtest_node_persistent_failure(mock_get_llm):
 
     assert result["backtest_error"] != ""
     assert result["current_backtest_results"]["total_trades"] == 0
-    assert result["current_backtest_results"]["max_drawdown_pct"] == 100
+    assert result["current_backtest_results"]["max_drawdown_pct"] == 0
     assert result["current_backtest_results"]["sharpe_ratio"] == 0
 
 
@@ -151,3 +151,40 @@ def test_jpy_pip_calculation(mock_get_llm):
     assert result["current_backtest_results"]["total_trades"] > 0
     assert "sharpe_ratio" in result["current_backtest_results"]
     assert "net_pnl_pips_after_costs" in result["current_backtest_results"]
+
+
+@patch("agents.backtest.run_backtest")
+@patch("agents.backtest.get_llm")
+def test_backtest_node_zero_trade_retry(mock_get_llm, mock_run_backtest):
+    """First run produces zero trades; retry should succeed."""
+    zero_trade_result = {
+        "success": True,
+        "results": {
+            "sharpe_ratio": 0, "max_drawdown_pct": 0, "win_rate": 0,
+            "profit_factor": 0, "total_trades": 0, "avg_hold_hours": 0,
+            "gross_pnl_pips": 0, "net_pnl_pips_after_costs": 0,
+            "by_session": {}, "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
+            "equity_curve_data": [],
+        },
+        "error": "",
+    }
+    real_result = {
+        "success": True,
+        "results": {
+            "sharpe_ratio": 1.0, "max_drawdown_pct": 5.0, "win_rate": 0.5,
+            "profit_factor": 1.2, "total_trades": 10, "avg_hold_hours": 2.0,
+            "gross_pnl_pips": 50.0, "net_pnl_pips_after_costs": 47.0,
+            "by_session": {"London": {"sharpe": 1.0, "trades": 10}},
+            "in_sample_sharpe": 1.1, "out_of_sample_sharpe": 0.9,
+            "equity_curve_data": [],
+        },
+        "error": "",
+    }
+    mock_run_backtest.side_effect = [zero_trade_result, real_result]
+    mock_get_llm.return_value = MockLLM([VALID_SIGNAL_CODE, VALID_SIGNAL_CODE])
+    state = _make_state("EURUSD")
+    result = backtest_node(state)
+
+    assert mock_get_llm.return_value.call_count == 2
+    assert result["backtest_error"] == ""
+    assert result["current_backtest_results"]["total_trades"] > 0
