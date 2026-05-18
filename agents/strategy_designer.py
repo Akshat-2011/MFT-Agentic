@@ -46,6 +46,10 @@ def _backfill_strategy_spec(parsed: dict) -> dict:
     """Inject sensible defaults for any missing required fields before validation."""
     spec = dict(parsed)
 
+    # Sanitize pair: strip =X suffix if present
+    if spec.get("pair"):
+        spec["pair"] = spec["pair"].upper().replace("=X", "")
+
     # trading_hours_utc is the most common omission under LLM pressure
     if not spec.get("trading_hours_utc"):
         sessions = spec.get("trading_sessions", [])
@@ -127,8 +131,12 @@ Error: {state['backtest_error'][:500]}
 === END BACKTEST CONTEXT ===
 """
 
+    hyp_signal_type = hypothesis.get("signal_type", "") if isinstance(hypothesis, dict) else getattr(hypothesis, "signal_type", "")
+
     prompt = f"""Hypothesis:
 {json.dumps(hypothesis, indent=2)}
+
+CRITICAL CONSTRAINT: The signal_type in your output MUST be '{hyp_signal_type}' to match the approved hypothesis. Do NOT change it.
 
 Portfolio Manager Notes: {notes or 'None'}
 
@@ -186,6 +194,12 @@ Generate the strategy specification JSON."""
     parsed = _backfill_strategy_spec(parsed)
     validated = StrategySpec(**parsed)
     spec_dict = validated.model_dump()
+
+    # Warn if signal_type drifts from the hypothesis
+    hyp_signal_type = hypothesis.get("signal_type", "") if isinstance(hypothesis, dict) else getattr(hypothesis, "signal_type", "")
+    if hyp_signal_type and spec_dict.get("signal_type", "").lower() != hyp_signal_type.lower():
+        logger.warning("Node | strategy_designer | signal_type mismatch | hypothesis=%s output=%s",
+                       hyp_signal_type, spec_dict.get("signal_type", "N/A"))
 
     versions = list(state.get("strategy_versions", []))
     versions.append(spec_dict)

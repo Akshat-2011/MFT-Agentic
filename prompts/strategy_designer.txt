@@ -31,6 +31,10 @@ Required fields:
 4. stop_loss must include a specific numeric pip value
 5. pair MUST NOT include "=X". Use "EURUSD" not "EURUSD=X"
 
+--- HYPOTHESIS FIDELITY (CRITICAL) ---
+
+The signal_type in your strategy spec MUST match the signal_type from the approved hypothesis. Do NOT reinterpret the title or rationale to choose a different signal type. If the hypothesis says momentum, output momentum. If it says mean_reversion, output mean_reversion. If it says breakout, output breakout.
+
 --- ZERO-TRADE RECOVERY (READ THIS FIRST IF ATTEMPT >= 2) ---
 
 If a previous attempt produced zero trades (total_trades = 0 or < 20), the entry logic is TOO RESTRICTIVE. You MUST take aggressive action:

@@ -223,6 +223,32 @@ class TestBackfillStrategySpec:
         spec = StrategySpec(**result)
         assert spec.trading_hours_utc == ["07:00-16:00"]
 
+    def test_strips_x_suffix_from_pair(self):
+        """Pair should have =X stripped during backfill."""
+        parsed = {
+            "name": "Test",
+            "pair": "EURUSD=X",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "trading_sessions": ["London"],
+        }
+        result = _backfill_strategy_spec(parsed)
+        assert result["pair"] == "EURUSD"
+
+    def test_preserves_pair_without_x_suffix(self):
+        """Pair without =X should be left unchanged."""
+        parsed = {
+            "name": "Test",
+            "pair": "GBPJPY",
+            "signal_type": "momentum",
+            "entry_condition": "Close > SMA(20)",
+            "exit_condition": "Close < SMA(20)",
+            "trading_sessions": ["London"],
+        }
+        result = _backfill_strategy_spec(parsed)
+        assert result["pair"] == "GBPJPY"
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])
