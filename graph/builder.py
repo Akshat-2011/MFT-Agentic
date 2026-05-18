@@ -7,6 +7,17 @@ from core.logging_config import get_logger
 logger = get_logger(__name__)
 
 
+# ── Routing functions ─────────────────────────────────────────────
+
+def route_after_planner(state: StrategyState):
+    """Route after planner: continue or stop on validation error."""
+    if state.get("validation_error"):
+        logger.info("Router | Planner -> END (validation_error)")
+        return END
+    logger.info("Router | Planner -> data_router")
+    return "data_router"
+
+
 def route_after_gate1(state: StrategyState):
     """Route after human gate 1: redirect, pipeline, or end."""
     if state.get("pipeline_stopped"):
@@ -16,7 +27,8 @@ def route_after_gate1(state: StrategyState):
         logger.info("Router | Gate1 -> prepare_pipeline_data")
         return "prepare_pipeline_data"
     # Redirect: raw_query was changed by rejection
-    if state.get("raw_query") != state.get("research_plan", {}).get("theme", ""):
+    plan = state.get("research_plan") or {}
+    if state.get("raw_query") != plan.get("theme", ""):
         logger.info("Router | Gate1 -> research (redirect)")
         return "research"
     logger.info("Router | Gate1 -> END (default)")
@@ -64,6 +76,124 @@ def route_after_gate2(state: StrategyState):
     return END
 
 
+# ── Node functions (module-level for testability) ─────────────────
+
+def human_gate_1(state: StrategyState):
+    """Gate 1: hypothesis selection / redirect / stop."""
+    logger.info("Node | human_gate_1 | waiting for user decision...")
+    decision = interrupt({
+        "type": "gate_1",
+        "hypotheses": state["candidate_hypotheses"],
+        "research_plan": state["research_plan"],
+    })
+    action = "stop" if decision.get("reject") == "stop" else \
+             "redirect" if decision.get("reject") == "redirect" else "approve"
+    logger.info("Node | human_gate_1 | user action=%s", action)
+
+    # Explicit stop: end pipeline with no output
+    if decision.get("reject") == "stop":
+        return {
+            "approved_hypothesis_indices": [],
+            "human_notes_gate1": decision.get("notes", ""),
+            "pipeline_stopped": True,
+        }
+
+    # Redirect: loop back to research with new query
+    if decision.get("reject") == "redirect":
+        return {
+            "raw_query": decision["new_direction"],
+            "approved_hypothesis_indices": [],
+            "human_notes_gate1": decision.get("notes", ""),
+            "pipeline_stopped": False,
+        }
+
+    # Approval: proceed with selected hypothesis
+    indices = decision.get("approved_indices", [])
+    notes = decision.get("notes", "")
+
+    return {
+        "approved_hypothesis_indices": indices,
+        "human_notes_gate1": notes,
+        "pipeline_stopped": False,
+    }
+
+
+def prepare_pipeline_data(state: StrategyState):
+    """Extract approved hypothesis and initialize pipeline fields."""
+    idx = state["approved_hypothesis_indices"][0]
+    hyp = state["candidate_hypotheses"][idx]
+    title = hyp.get("title", "N/A") if isinstance(hyp, dict) else getattr(hyp, "title", "N/A")
+    pairs = hyp.get("currency_pairs", []) if isinstance(hyp, dict) else getattr(hyp, "currency_pairs", [])
+    logger.info("Node | prepare_pipeline_data | hypothesis=%s pair=%s", title, pairs)
+    return {
+        "hypothesis": hyp,
+        "attempt": 0,
+        "strategy_versions": [],
+        "critique_history": [],
+        "current_strategy_spec": {},
+        "current_backtest_results": {},
+        "backtest_code": "",
+        "backtest_error": "",
+        "loop_exit_reason": "",
+        "human_decision_gate2": "",
+        "human_notes_gate2": "",
+        "strategy_card": "",
+        "pipeline_results": [],
+    }
+
+
+def human_gate_2(state: StrategyState):
+    """Gate 2: strategy approval after critic evaluation."""
+    critique = state["critique_history"][-1] if state["critique_history"] else {}
+    verdict = critique.get("verdict", "UNKNOWN")
+    attempt = state["attempt"]
+
+    if verdict in ("PASS", "CONDITIONAL"):
+        exit_reason = verdict.lower()
+    elif attempt >= 3:
+        exit_reason = "max_attempts"
+    else:
+        if len(state["critique_history"]) >= 2:
+            prev = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
+            curr = {i["issue"] for i in critique.get("specific_issues", [])}
+            exit_reason = "stuck" if prev == curr else "fail"
+        else:
+            exit_reason = "fail"
+
+    logger.info("Node | human_gate_2 | verdict=%s attempt=%d exit_reason=%s",
+                verdict, attempt, exit_reason)
+
+    decision = interrupt({
+        "type": "gate_2",
+        "strategy": state["current_strategy_spec"],
+        "results": state["current_backtest_results"],
+        "critique": critique,
+        "exit_reason": exit_reason,
+        "iteration_history": list(zip(
+            state["strategy_versions"],
+            state["critique_history"]
+        )),
+    })
+    logger.info("Node | human_gate_2 | user action=%s", decision.get("action", "N/A"))
+    return {
+        "human_decision_gate2": decision["action"],
+        "human_notes_gate2": decision.get("notes", ""),
+        "loop_exit_reason": exit_reason,
+    }
+
+
+def finalize(state: StrategyState):
+    """Extract strategy cards from pipeline results."""
+    cards = []
+    for result in state.get("pipeline_results", []):
+        if result.get("strategy_card"):
+            cards.append(result["strategy_card"])
+    logger.info("Node | finalize | strategy_cards=%d", len(cards))
+    return {"final_strategy_cards": cards}
+
+
+# ── Graph builder ─────────────────────────────────────────────────
+
 def build_graph():
     from agents.planner import planner_node
     from agents.data_router import data_router_node
@@ -75,119 +205,6 @@ def build_graph():
     from agents.risk_critic import risk_critic_node
     from agents.strategy_card import strategy_card_node
 
-    # --- Gate 1 ---
-    def human_gate_1(state: StrategyState):
-        logger.info("Node | human_gate_1 | waiting for user decision...")
-        decision = interrupt({
-            "type": "gate_1",
-            "hypotheses": state["candidate_hypotheses"],
-            "research_plan": state["research_plan"],
-        })
-        action = "stop" if decision.get("reject") == "stop" else \
-                 "redirect" if decision.get("reject") == "redirect" else "approve"
-        logger.info("Node | human_gate_1 | user action=%s", action)
-
-        # Explicit stop: end pipeline with no output
-        if decision.get("reject") == "stop":
-            return {
-                "approved_hypothesis_indices": [],
-                "human_notes_gate1": decision.get("notes", ""),
-                "pipeline_stopped": True,
-            }
-
-        # Redirect: loop back to research with new query
-        if decision.get("reject") == "redirect":
-            return {
-                "raw_query": decision["new_direction"],
-                "approved_hypothesis_indices": [],
-                "human_notes_gate1": decision.get("notes", ""),
-                "pipeline_stopped": False,
-            }
-
-        # Approval: proceed with selected hypothesis
-        indices = decision.get("approved_indices", [])
-        notes = decision.get("notes", "")
-
-        return {
-            "approved_hypothesis_indices": indices,
-            "human_notes_gate1": notes,
-            "pipeline_stopped": False,
-        }
-
-    # --- Pipeline initialization ---
-    def prepare_pipeline_data(state: StrategyState):
-        """Extract approved hypothesis and initialize pipeline fields."""
-        idx = state["approved_hypothesis_indices"][0]
-        hyp = state["candidate_hypotheses"][idx]
-        title = hyp.get("title", "N/A") if isinstance(hyp, dict) else getattr(hyp, "title", "N/A")
-        pairs = hyp.get("currency_pairs", []) if isinstance(hyp, dict) else getattr(hyp, "currency_pairs", [])
-        logger.info("Node | prepare_pipeline_data | hypothesis=%s pair=%s", title, pairs)
-        return {
-            "hypothesis": hyp,
-            "attempt": 0,
-            "strategy_versions": [],
-            "critique_history": [],
-            "current_strategy_spec": {},
-            "current_backtest_results": {},
-            "backtest_code": "",
-            "backtest_error": "",
-            "loop_exit_reason": "",
-            "human_decision_gate2": "",
-            "human_notes_gate2": "",
-            "strategy_card": "",
-            "pipeline_results": [],
-        }
-
-    # --- Gate 2 ---
-    def human_gate_2(state: StrategyState):
-        critique = state["critique_history"][-1] if state["critique_history"] else {}
-        verdict = critique.get("verdict", "UNKNOWN")
-        attempt = state["attempt"]
-
-        if verdict in ("PASS", "CONDITIONAL"):
-            exit_reason = verdict.lower()
-        elif attempt >= 3:
-            exit_reason = "max_attempts"
-        else:
-            if len(state["critique_history"]) >= 2:
-                prev = {i["issue"] for i in state["critique_history"][-2].get("specific_issues", [])}
-                curr = {i["issue"] for i in critique.get("specific_issues", [])}
-                exit_reason = "stuck" if prev == curr else "fail"
-            else:
-                exit_reason = "fail"
-
-        logger.info("Node | human_gate_2 | verdict=%s attempt=%d exit_reason=%s",
-                    verdict, attempt, exit_reason)
-
-        decision = interrupt({
-            "type": "gate_2",
-            "strategy": state["current_strategy_spec"],
-            "results": state["current_backtest_results"],
-            "critique": critique,
-            "exit_reason": exit_reason,
-            "iteration_history": list(zip(
-                state["strategy_versions"],
-                state["critique_history"]
-            )),
-        })
-        logger.info("Node | human_gate_2 | user action=%s", decision.get("action", "N/A"))
-        return {
-            "human_decision_gate2": decision["action"],
-            "human_notes_gate2": decision.get("notes", ""),
-            "loop_exit_reason": exit_reason,
-        }
-
-    # --- Finalize ---
-    def finalize(state: StrategyState):
-        """Extract strategy cards from pipeline results."""
-        cards = []
-        for result in state.get("pipeline_results", []):
-            if result.get("strategy_card"):
-                cards.append(result["strategy_card"])
-        logger.info("Node | finalize | strategy_cards=%d", len(cards))
-        return {"final_strategy_cards": cards}
-
-    # --- Build graph ---
     builder = StateGraph(StrategyState)
 
     builder.add_node("planner", planner_node)
@@ -205,7 +222,10 @@ def build_graph():
     builder.add_node("finalize", finalize)
 
     builder.add_edge(START, "planner")
-    builder.add_edge("planner", "data_router")
+    builder.add_conditional_edges("planner", route_after_planner, {
+        "data_router": "data_router",
+        END: END,
+    })
     builder.add_edge("data_router", "source_parser")
     builder.add_edge("source_parser", "research")
     builder.add_edge("research", "hypothesis_validator")

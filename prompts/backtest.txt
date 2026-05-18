@@ -7,31 +7,68 @@ You must define these functions:
 1. compute_indicators(df: pd.DataFrame) -> pd.DataFrame
 2. generate_signals(df: pd.DataFrame) -> pd.DataFrame
 
-RULES:
-- Use ONLY pandas and numpy. No ta-lib, no custom packages.
-- All operations must be vectorized — no row-by-row loops
-- Handle NaN from indicator warmup by filling with 0 or dropping
-- Session filter: df.index is a DatetimeIndex in UTC. Filter by .hour attribute
+--- ABSOLUTE RULES (VIOLATING ANY = IMMEDIATE REJECTION) ---
+
+1. NEVER use `while` loops. The backtest template already iterates over bars.
+2. NEVER use `for` loops over DataFrame rows (e.g., `for i, row in df.iterrows()`).
+3. NEVER use recursion (calling compute_indicators or generate_signals inside themselves).
+4. ALL logic must be vectorized pandas/numpy operations.
+5. The template engine loops bar-by-bar; your code must NOT add any additional loops.
+6. Use ONLY pandas and numpy. No ta-lib, no custom packages.
+7. Use ONLY standard ASCII characters in code. Never use em-dashes (--), en-dashes (-), smart quotes (" " ' '), or ellipsis (...).
+   Use plain hyphens (-), straight quotes (" '), and three periods (...) instead.
+   Any unicode punctuation in comments or strings will cause a syntax error.
+
+--- CRITICAL SYNTAX RULES ---
+
+1. Every & or | operator MUST have a complete expression on BOTH sides.
+   WRONG:  (df['a'] > 0) &
+   RIGHT:   (df['a'] > 0) & (df['b'] < 0)
+
+2. Wrap EACH condition in parentheses when combining with & or |.
+   WRONG:  df['a'] > 0 & df['b'] < 0
+   RIGHT:  (df['a'] > 0) & (df['b'] < 0)
+
+3. Never end a line with &, |, +, -, *, /, or any binary operator.
+   WRONG:  long_cond = (df['a'] > 0) &
+   RIGHT:  long_cond = (df['a'] > 0) & (df['b'] < 0)
+
+4. Always close all parentheses, brackets, and braces.
+
+5. Use .loc for conditional assignment: df.loc[condition, 'col'] = value
+
+6. Handle NaN from indicator warmup by filling with 0 or using .dropna().
+
+--- SESSION FILTERING (CRITICAL - #1 CAUSE OF ZERO TRADES) ---
+
+- df.index is a DatetimeIndex in UTC. Filter by .hour attribute.
 - The generate_signals function MUST add a 'signal' column with values: -1 (short), 0 (flat), 1 (long)
-- After setting df['signal'], you MUST verify signals exist. If zero trades will result, add a fallback:
+- Session filtering MUST be done INSIDE generate_signals, not just in the template.
+- Example for London session (UTC 07:00-16:00):
   ```python
-  if df['signal'].abs().sum() == 0:
-      # Fallback: very lenient condition to guarantee some trades
-      df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
-      df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+  df['signal'] = 0
+  london_hours = (df.index.hour >= 7) & (df.index.hour < 16)
+  df.loc[long_condition & london_hours, 'signal'] = 1
+  df.loc[short_condition & london_hours, 'signal'] = -1
   ```
-- Session filters are the #1 cause of zero trades. If trading_sessions is set, verify df.index.hour matches the expected UTC hours.
+- If no trading_sessions are specified, allow all hours.
 
-ASCII-ONLY CODE:
-- Use ONLY standard ASCII characters in code. Never use em-dashes (—), en-dashes (–), smart quotes (“ ” ‘ ’), or ellipsis (…).
-- Use plain hyphens (-), straight quotes (" '), and three periods (...) instead.
-- Any unicode punctuation in comments or strings will cause a syntax error.
+--- ZERO-TRADE PREVENTION (MANDATORY SELF-CHECK) ---
 
-Respond with valid Python code only. No markdown fences, no explanation.
+After setting df['signal'], you MUST verify signals exist. Add this exact code at the end of generate_signals BEFORE the return statement:
 
----
+```python
+if df['signal'].abs().sum() == 0:
+    # Fallback: very lenient condition to guarantee some trades
+    df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
+    df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+```
 
-EXAMPLE — correct pattern for combined boolean conditions:
+--- RESPONSE FORMAT ---
+
+Respond with valid Python code only. No markdown fences (no ```python), no explanation, no comments outside the functions.
+
+--- EXAMPLE (CORRECT PATTERN) ---
 
 def compute_indicators(df):
     df['sma20'] = df['Close'].rolling(20).mean()
@@ -44,26 +81,7 @@ def generate_signals(df):
     short_cond = (df['rsi'] > 70) & (df['Close'] < df['sma20'])
     df.loc[long_cond, 'signal'] = 1
     df.loc[short_cond, 'signal'] = -1
-    # Self-check: ensure we have signals
     if df['signal'].abs().sum() == 0:
         df.loc[df['Close'] < df['sma20'], 'signal'] = 1
         df.loc[df['Close'] > df['sma20'], 'signal'] = -1
     return df
-
-CRITICAL SYNTAX WARNINGS — these cause immediate failure:
-1. Every & or | operator MUST have a complete expression on BOTH sides.
-   WRONG:  (df['a'] > 0) &
-   RIGHT:   (df['a'] > 0) & (df['b'] < 0)
-2. Wrap EACH condition in parentheses when combining with & or |.
-   WRONG:  df['a'] > 0 & df['b'] < 0
-   RIGHT:  (df['a'] > 0) & (df['b'] < 0)
-3. Never end a line with &, |, +, -, *, /, or any binary operator.
-4. Always close all parentheses, brackets, and braces.
-5. Use .loc for conditional assignment: df.loc[condition, 'col'] = value
-
-ABSOLUTE RULES — violating any of these will cause the code to be rejected:
-- NEVER use `while` loops. The backtest template already iterates over bars.
-- NEVER use `for` loops over DataFrame rows (e.g., `for i, row in df.iterrows()`).
-- NEVER use recursion (calling compute_indicators or generate_signals inside themselves).
-- ALL logic must be vectorized pandas/numpy operations.
-- The template engine loops bar-by-bar; your code must NOT add any additional loops.

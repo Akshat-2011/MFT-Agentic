@@ -155,13 +155,13 @@ Generate the strategy specification JSON."""
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
-        logger.warning("Node | strategy_designer | JSON parse failed, attempting fallback extraction | error=%s", str(exc)[:200])
+        logger.warning("Node | strategy_designer | JSON parse failed, attempting fallback extraction | error=%s | raw_preview=%s", str(exc)[:200], raw_content[:500])
         # Fallback: extract first JSON object using brace counting
         extracted = extract_json_object(cleaned)
         try:
             parsed = json.loads(extracted)
         except json.JSONDecodeError as exc2:
-            logger.error("Node | strategy_designer | JSON fallback extraction also failed | error=%s | raw_preview=%s", str(exc2)[:200], raw_content[:500])
+            logger.error("Node | strategy_designer | JSON fallback extraction also failed | error=%s | cleaned_preview=%s | extracted_preview=%s", str(exc2)[:200], cleaned[:500], extracted[:500])
             return {
                 "loop_exit_reason": "llm_json_error",
                 "attempt": attempt,

@@ -8,13 +8,14 @@ from core.config import LANGSMITH_TRACING, LANGSMITH_PROJECT
 def strip_markdown_fences(text: str) -> str:
     """Strip markdown code fences (```json ... ```) from LLM output.
 
-    Handles trailing text after the closing fence by extracting only the
-    content between the first opening fence and the first closing fence.
+    Handles leading preamble text AND trailing text after the closing fence.
+    Finds the first opening fence anywhere in the text, extracts content
+    between it and the matching closing fence.
     If no fences are found, returns the text stripped.
     """
     text = text.strip()
-    # Extract content between first opening and first closing fence
-    match = re.search(r'^```(?:\w+)?\s*\n?(.*?)\n?```', text, re.DOTALL)
+    # Find first opening fence anywhere in text (handles leading preamble)
+    match = re.search(r'```(?:\w+)?\s*\n?(.*?)\n?```', text, re.DOTALL)
     if match:
         return match.group(1).strip()
     return text.strip()

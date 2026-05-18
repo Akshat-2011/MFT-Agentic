@@ -12,19 +12,52 @@ import yfinance as yf
 # --- fetch data ---
 pair_ticker = "{pair}=X"
 df = yf.download(pair_ticker, period="2y", interval="1h", progress=False)
+
+# --- data validation ---
+if df is None or df.empty:
+    raise ValueError(f"yfinance returned empty data for {{pair_ticker}}. Check ticker validity or rate limits.")
+
+if len(df) < 100:
+    raise ValueError(f"Only {{len(df)}} rows fetched for {{pair_ticker}}. Need at least 100 bars for backtest.")
+
+# --- column normalization (handles both MultiIndex and flat columns) ---
+if isinstance(df.columns, pd.MultiIndex):
+    # yfinance 1.3.0+ returns MultiIndex like ("EURUSD=X", "Close") for single ticker
+    df.columns = [col[1] if isinstance(col, tuple) and len(col) > 1 else col for col in df.columns]
+else:
+    df.columns = [c if isinstance(c, str) else str(c) for c in df.columns]
+
+# Ensure required columns exist
+required_cols = ["Open", "High", "Low", "Close"]
+missing = [c for c in required_cols if c not in df.columns]
+if missing:
+    # Try case-insensitive match
+    lower_map = {{c.lower(): c for c in df.columns}}
+    for req in missing[:]:
+        if req.lower() in lower_map:
+            df.rename(columns={{lower_map[req.lower()]: req}}, inplace=True)
+            missing.remove(req)
+    if missing:
+        raise ValueError(f"Missing required columns: {{missing}}. Available: {{list(df.columns)}}")
+
 df.dropna(inplace=True)
-df.columns = [c if isinstance(c, str) else c[0] for c in df.columns]
-if "Adj Close" in df.columns:
-    df.rename(columns={{"Adj Close": "Close"}}, inplace=True)
 
 # --- indicators & signals ---
 df = compute_indicators(df)
 df = generate_signals(df)
 
+# --- post-signal diagnostics ---
+total_signals = int(df['signal'].abs().sum())
+long_signals = int((df['signal'] == 1).sum())
+short_signals = int((df['signal'] == -1).sum())
+
+print(f"[BACKTEST-DIAG] Total signal bars: {{total_signals}} (long={{long_signals}}, short={{short_signals}})")
+
 # --- zero-trade programmatic fallback ---
 # If the LLM-generated signal logic produced no trades, force a simple
 # mean-reversion fallback so the risk critic has real data to evaluate.
 if df['signal'].abs().sum() == 0:
+    print("[BACKTEST-DIAG] ZERO signals from LLM code. Activating mean-reversion fallback.")
     df['signal'] = 0
     df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
     df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
@@ -103,10 +136,13 @@ else:
 FILTERS = globals().get("FILTERS", [])
 TRADING_SESSIONS = globals().get("TRADING_SESSIONS", [])
 
+# Normalize session names for case-insensitive matching
+_TRADING_SESSIONS_LOWER = [s.lower().strip() for s in TRADING_SESSIONS]
+
 def passes_filters(row, session):
-    session_parts = session.split("_")
-    if TRADING_SESSIONS:
-        if not any(part in TRADING_SESSIONS for part in session_parts):
+    session_parts = [p.lower() for p in session.split("_")]
+    if _TRADING_SESSIONS_LOWER:
+        if not any(part in _TRADING_SESSIONS_LOWER for part in session_parts):
             return False
     for f in FILTERS:
         fl = f.lower()
@@ -114,7 +150,7 @@ def passes_filters(row, session):
             if row.name.weekday() >= 5:
                 return False
         if "session" in fl:
-            allowed = [p.strip() for p in f.replace("session:", "").split(",")]
+            allowed = [p.strip().lower() for p in f.replace("session:", "").split(",")]
             if not any(part in allowed for part in session_parts):
                 return False
     return True
@@ -152,6 +188,8 @@ for i in range(1, len(df)):
             last_exit_idx = i
 
     equity.append(capital)
+
+print(f"[BACKTEST-DIAG] Total trades executed: {{len(trades)}}")
 
 # --- metrics ---
 if not trades:

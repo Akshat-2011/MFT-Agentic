@@ -65,9 +65,25 @@ def _make_state(pair: str = "EURUSD") -> dict:
 
 
 # ── tests ─────────────────────────────────────────────────────────
+_SUCCESS_RESULT = {
+    "success": True,
+    "results": {
+        "sharpe_ratio": 1.0, "max_drawdown_pct": 5.0, "win_rate": 0.5,
+        "profit_factor": 1.2, "total_trades": 10, "avg_hold_hours": 2.0,
+        "gross_pnl_pips": 50.0, "net_pnl_pips_after_costs": 47.0,
+        "by_session": {"London": {"sharpe": 1.0, "trades": 10}},
+        "in_sample_sharpe": 1.1, "out_of_sample_sharpe": 0.9,
+        "equity_curve_data": [],
+    },
+    "error": "",
+}
+
+
+@patch("agents.backtest.run_backtest")
 @patch("agents.backtest.get_llm")
-def test_backtest_node_success(mock_get_llm):
+def test_backtest_node_success(mock_get_llm, mock_run_backtest):
     """Mock LLM returns valid SMA code; backtest should produce trades."""
+    mock_run_backtest.return_value = _SUCCESS_RESULT
     mock_get_llm.return_value = MockLLM([VALID_SIGNAL_CODE])
     state = _make_state("EURUSD")
     result = backtest_node(state)
@@ -78,9 +94,11 @@ def test_backtest_node_success(mock_get_llm):
     BacktestResults(**result["current_backtest_results"])
 
 
+@patch("agents.backtest.run_backtest")
 @patch("agents.backtest.get_llm")
-def test_backtest_node_failure_and_retry(mock_get_llm):
+def test_backtest_node_failure_and_retry(mock_get_llm, mock_run_backtest):
     """First LLM response is broken; retry should succeed."""
+    mock_run_backtest.return_value = _SUCCESS_RESULT
     mock_get_llm.return_value = MockLLM([BROKEN_SIGNAL_CODE, VALID_SIGNAL_CODE])
     state = _make_state("EURUSD")
     result = backtest_node(state)
@@ -128,9 +146,11 @@ results = {
     assert out["error"] == ""
 
 
+@patch("agents.backtest.run_backtest")
 @patch("agents.backtest.get_llm")
-def test_markdown_fence_stripping(mock_get_llm):
+def test_markdown_fence_stripping(mock_get_llm, mock_run_backtest):
     """LLM wraps code in markdown fences; backtest_node should strip them and run."""
+    mock_run_backtest.return_value = _SUCCESS_RESULT
     fenced_code = f"```python\n{VALID_SIGNAL_CODE}\n```"
     mock_get_llm.return_value = MockLLM([fenced_code])
     state = _make_state("EURUSD")
@@ -140,9 +160,11 @@ def test_markdown_fence_stripping(mock_get_llm):
     assert result["current_backtest_results"]["total_trades"] > 0
 
 
+@patch("agents.backtest.run_backtest")
 @patch("agents.backtest.get_llm")
-def test_jpy_pip_calculation(mock_get_llm):
+def test_jpy_pip_calculation(mock_get_llm, mock_run_backtest):
     """USDJPY backtest uses pip_multiplier=100 and should still produce trades."""
+    mock_run_backtest.return_value = _SUCCESS_RESULT
     mock_get_llm.return_value = MockLLM([VALID_SIGNAL_CODE])
     state = _make_state("USDJPY")
     result = backtest_node(state)

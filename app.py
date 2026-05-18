@@ -1,5 +1,6 @@
 import streamlit as st
 import uuid
+import re
 from graph.builder import build_graph
 from langgraph.types import Command
 import traceback
@@ -29,6 +30,110 @@ graph = st.session_state.graph
 thread_id = st.session_state.thread_id
 config = {"configurable": {"thread_id": thread_id}}
 logger.info("Session ready | thread_id=%s", thread_id)
+
+
+# ── Query validation constants ───────────────────────────────────
+
+# Demo scope: only these 4 major currencies
+_SUPPORTED_CURRENCIES = {"USD", "EUR", "GBP", "JPY"}
+
+# Known non-FX asset keywords (must be standalone words to avoid false positives)
+_NON_FX_KEYWORDS = [
+    "aapl", "tsla", "msft", "goog", "amzn", "nvda", "apple", "microsoft",
+    "btc", "bitcoin", "eth", "ethereum", "crypto", "cryptocurrency",
+    "spy", "qqq", "voo", "vti", "s&p", "nasdaq",
+    "gold", "silver", "oil", "commodity", "commodities",
+    "stock", "stocks", "equity", "equities", "share", "shares",
+    "bond", "bonds", "treasury",
+]
+
+_MIN_QUERY_LENGTH = 15
+_MAX_QUERY_LENGTH = 1000
+
+
+def _extract_currencies_from_query(query: str) -> set[str]:
+    """Extract known 3-letter currency codes from query text.
+
+    Matches codes that appear as standalone words, in common pair formats (EURUSD),
+    or separated by / or -.
+    """
+    query_upper = query.upper().replace("/", " ").replace("-", " ")
+    currencies = set()
+    all_major_currencies = {
+        "USD", "EUR", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF",
+        "CNY", "SEK", "NOK", "SGD", "HKD", "MXN", "ZAR", "TRY",
+    }
+
+    # Method 1: Match as standalone words (surrounded by spaces or boundaries)
+    for curr in all_major_currencies:
+        pattern = r"\b" + curr + r"\b"
+        if re.search(pattern, query_upper):
+            currencies.add(curr)
+
+    # Method 2: Extract from 6-char pair patterns like EURUSD, GBPJPY
+    pair_pattern = r"\b([A-Z]{3})([A-Z]{3})\b"
+    for base, quote in re.findall(pair_pattern, query_upper):
+        if base in all_major_currencies:
+            currencies.add(base)
+        if quote in all_major_currencies:
+            currencies.add(quote)
+
+    return currencies
+
+
+def _validate_query(query: str) -> tuple[bool, str]:
+    """Validate user query before sending to pipeline.
+
+    Returns (is_valid, error_message).
+    """
+    query_clean = query.strip()
+
+    # 1. Empty query
+    if not query_clean:
+        return False, "Query cannot be empty. Please describe your FX strategy idea."
+
+    # 2. Too short
+    if len(query_clean) < _MIN_QUERY_LENGTH:
+        return False, (
+            f"Query is too short ({len(query_clean)} chars). "
+            "Please provide more detail: currency pair, signal type, session, and risk constraints."
+        )
+
+    # 3. Too long
+    if len(query_clean) > _MAX_QUERY_LENGTH:
+        return False, (
+            f"Query is too long ({len(query_clean)} chars). "
+            "Please summarize your strategy idea in under 200 words."
+        )
+
+    # 4. Repeated query
+    last_query = st.session_state.get("last_submitted_query", "")
+    if query_clean == last_query:
+        return False, "You already submitted this query. Please modify your request or wait for results."
+
+    # 5. Non-FX asset keywords
+    query_lower = query_clean.lower()
+    for keyword in _NON_FX_KEYWORDS:
+        if keyword in query_lower:
+            return False, (
+                f"'{keyword.upper()}' is not supported. "
+                "This system only generates FX (forex) trading strategies. "
+                "Please query about currency pairs like EUR/USD, GBP/USD, or USD/JPY."
+            )
+
+    # 6. Out-of-scope currency pairs
+    found_currencies = _extract_currencies_from_query(query_clean)
+    unsupported = found_currencies - _SUPPORTED_CURRENCIES
+    if unsupported:
+        unsupported_list = ", ".join(sorted(unsupported))
+        supported_pairs = "EURUSD, GBPUSD, USDJPY, EURGBP, EURJPY, GBPJPY"
+        return False, (
+            f"Currency code(s) {unsupported_list} are out of scope for this demo. "
+            f"Supported pairs: {supported_pairs}. "
+            "Please query about major currency pairs only."
+        )
+
+    return True, ""
 
 
 def _resume_and_check_interrupts(decision):
@@ -79,6 +184,16 @@ raw_query = st.text_area(
 if st.button("Run Pipeline"):
     logger.info("=" * 60)
     logger.info("Run Pipeline clicked | query=%s", raw_query[:80])
+
+    # Validate query before any LLM call
+    is_valid, error_msg = _validate_query(raw_query)
+    if not is_valid:
+        logger.warning("Query rejected | reason=%s", error_msg[:100])
+        st.warning(error_msg)
+        st.stop()
+
+    # Query passed validation — remember it for duplicate detection
+    st.session_state.last_submitted_query = raw_query.strip()
     st.session_state.running = True
     st.session_state.raw_query = raw_query
     for key in ["interrupt_data", "interrupt_type", "last_state", "final_cards"]:

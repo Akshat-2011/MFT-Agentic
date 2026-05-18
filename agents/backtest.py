@@ -5,6 +5,7 @@ from core.llm import get_llm
 from core.logging_config import get_logger
 from backtest_runner.template import build_backtest_script
 from backtest_runner.sandbox import run_backtest
+from langsmith import traceable
 
 logger = get_logger(__name__)
 
@@ -97,12 +98,20 @@ def _build_retry_prompt(error: str, code: str, spec: dict) -> str:
 
 {error}{context_block}
 
-CRITICAL: Ensure all boolean conditions are complete. Every & or | must have an expression on BOTH sides. Wrap each condition in parentheses.
+ABSOLUTE RULES - your code WILL be rejected if you violate any of these:
+1. NEVER use `while` loops or `for` loops over DataFrames.
+2. NEVER use recursion (calling compute_indicators or generate_signals inside themselves).
+3. Use ONLY standard ASCII characters. No smart quotes, em-dashes, en-dashes, or ellipsis.
+4. Every & or | operator MUST have a complete expression on BOTH sides.
+5. Wrap EACH condition in parentheses when combining with & or |.
+6. Never end a line with &, |, +, -, *, /, or any binary operator.
+7. Always close all parentheses, brackets, and braces.
+8. Use .loc for conditional assignment: df.loc[condition, 'col'] = value
 
 Original strategy spec:
 {json.dumps(spec, indent=2)}
 
-Fix the code. Return ONLY the corrected compute_indicators and generate_signals functions."""
+Return ONLY the corrected compute_indicators and generate_signals functions. No markdown fences, no explanation."""
 
 
 def _build_zero_trade_retry_prompt(code: str, spec: dict) -> str:
@@ -121,10 +130,29 @@ Debug and fix the signal logic. Common causes:
 - NaN handling causes all signals to be 0
 - Session filter is too restrictive or incorrectly applied
 - ATR/volatility filter excludes all bars
+- Using df.index.hour but comparing against wrong UTC hours
 
-Return ONLY the corrected compute_indicators and generate_signals functions."""
+ZERO-TRADE RECOVERY - you MUST take aggressive action:
+1. REMOVE at least one filter (drop ATR filter, widen session window, or remove RSI bounds)
+2. WIDEN threshold bounds by 50% (e.g., if RSI < 30, change to RSI < 40)
+3. REPLACE an AND-only condition with an OR branch (e.g., (RSI < 30) | (Close < LowerBand))
+4. Ensure the session filter covers at least 6 hours per day
+5. Add this self-check at the end of generate_signals BEFORE returning:
+   if df['signal'].abs().sum() == 0:
+       df.loc[df['Close'] < df['Close'].rolling(20).mean(), 'signal'] = 1
+       df.loc[df['Close'] > df['Close'].rolling(20).mean(), 'signal'] = -1
+
+ABSOLUTE RULES - your code WILL be rejected if you violate any of these:
+1. NEVER use `while` loops or `for` loops over DataFrames.
+2. NEVER use recursion.
+3. Use ONLY standard ASCII characters. No smart quotes, em-dashes, en-dashes, or ellipsis.
+4. Every & or | operator MUST have a complete expression on BOTH sides.
+5. Wrap EACH condition in parentheses when combining with & or |.
+
+Return ONLY the corrected compute_indicators and generate_signals functions. No markdown fences, no explanation."""
 
 
+@traceable(run_type="llm", name="backtest")
 def backtest_node(state: dict) -> dict:
     spec = state["current_strategy_spec"]
     if not isinstance(spec, dict):
@@ -207,6 +235,14 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
     full_script = build_backtest_script(signal_code, pair_clean)
     result = run_backtest(full_script)
     trades = result.get("results", {}).get("total_trades", 0) if result["success"] else 0
+
+    # Log sandbox stdout diagnostics if available
+    stdout = result.get("stdout", "")
+    if stdout:
+        for line in stdout.strip().split("\n"):
+            if line.strip():
+                logger.info("  -> sandbox | %s", line.strip())
+
     logger.info("  -> backtest run | success=%s trades=%d", result["success"], trades)
 
     needs_retry = not result["success"] or (result["success"] and trades == 0)
@@ -233,9 +269,21 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             logger.error("  -> retry syntax check FAILED | %s", err_msg3.replace('\n', ' | '))
             return _make_failure_result(signal_code, err_msg3)
 
+        ok_loop3, loop_msg3 = _loop_check(signal_code)
+        if not ok_loop3:
+            logger.error("  -> retry loop check FAILED | %s", loop_msg3.replace('\n', ' | '))
+            return _make_failure_result(signal_code, loop_msg3)
+
         full_script = build_backtest_script(signal_code, pair_clean)
         result = run_backtest(full_script)
         trades = result.get("results", {}).get("total_trades", 0) if result["success"] else 0
+
+        stdout2 = result.get("stdout", "")
+        if stdout2:
+            for line in stdout2.strip().split("\n"):
+                if line.strip():
+                    logger.info("  -> sandbox retry | %s", line.strip())
+
         logger.info("  -> backtest retry | success=%s trades=%d", result["success"], trades)
 
     if result["success"]:

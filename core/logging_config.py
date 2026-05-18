@@ -18,6 +18,9 @@ _FORMATTER = logging.Formatter(
 # Track whether we've already configured the root handler
 _configured = False
 
+# Noisy third-party libraries to suppress
+_NOISY_LOGGERS = ["httpx", "httpcore", "urllib3", "langchain", "langsmith"]
+
 
 def setup_logging(level: int = logging.INFO) -> None:
     """Configure root logger with a stdout stream handler.
@@ -40,6 +43,10 @@ def setup_logging(level: int = logging.INFO) -> None:
     handler.setLevel(level)
     handler.setFormatter(_FORMATTER)
     root.addHandler(handler)
+
+    # Suppress noisy third-party loggers
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     _configured = True
     logging.getLogger(__name__).info("Logging configured at level %s", logging.getLevelName(level))
