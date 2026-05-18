@@ -1,7 +1,7 @@
 import json
 import time
 from core.state import StrategySpec
-from core.llm import get_llm, strip_markdown_fences, extract_json_object
+from core.llm import get_llm, strip_markdown_fences, extract_json_object, invoke_with_retry
 from langsmith import traceable
 from core.logging_config import get_logger
 
@@ -143,10 +143,18 @@ Generate the strategy specification JSON."""
     with open("prompts/strategy_designer.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": prompt},
-    ])
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ])
+    except Exception as exc:
+        logger.error("Node | strategy_designer | LLM call failed after retries | error=%s", str(exc)[:200])
+        return {
+            "loop_exit_reason": "llm_unavailable",
+            "attempt": attempt,
+            "backtest_error": f"Strategy designer LLM unavailable: {str(exc)[:300]}",
+        }
 
     raw_content = response.content
     cleaned = strip_markdown_fences(raw_content)

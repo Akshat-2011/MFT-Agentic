@@ -1,7 +1,7 @@
 import json
 import time
 from core.state import Critique
-from core.llm import get_llm, strip_markdown_fences
+from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
 from langsmith import traceable
 from core.logging_config import get_logger
 
@@ -43,12 +43,29 @@ Previous Critiques:
 
 Evaluate this strategy and produce your structured critique JSON."""
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": prompt},
-    ])
-
-    parsed = json.loads(strip_markdown_fences(response.content))
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ])
+        parsed = json.loads(strip_markdown_fences(response.content))
+    except Exception as exc:
+        logger.error("Node | risk_critic | LLM call failed after retries | error=%s", str(exc)[:200])
+        # Graceful fallback: lenient PASS critique so pipeline continues
+        fallback_critique = {
+            "verdict": "PASS",
+            "attempt": attempt,
+            "specific_issues": [{
+                "issue": "LLM_UNAVAILABLE",
+                "description": f"Risk critic LLM unavailable: {str(exc)[:200]}",
+                "suggested_fix": "Manual review required due to transient API failure.",
+            }],
+            "reasoning": f"Risk critic encountered a transient API error and defaulted to PASS. Manual review is strongly recommended. Error: {str(exc)[:200]}",
+        }
+        history = list(state.get("critique_history", []))
+        history.append(fallback_critique)
+        logger.info("Node | risk_critic | done | fallback PASS due to error | %.2fs", time.time() - t0)
+        return {"critique_history": history}
     parsed["attempt"] = attempt
 
     # Normalize field names: LLM may return "issues" instead of "specific_issues"

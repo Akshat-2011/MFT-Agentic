@@ -2,7 +2,7 @@ import json
 import time
 import re
 from core.state import ResearchPlan
-from core.llm import get_llm, strip_markdown_fences
+from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
 from core.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -76,12 +76,28 @@ def planner_node(state: dict) -> dict:
     with open("prompts/planner.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"User query: {raw_query}"},
-    ])
-
-    parsed = json.loads(strip_markdown_fences(response.content))
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"User query: {raw_query}"},
+        ])
+        parsed = json.loads(strip_markdown_fences(response.content))
+    except Exception as exc:
+        logger.error("Node | planner | LLM call failed after retries | error=%s", str(exc)[:200])
+        return {
+            "research_plan": {
+                "theme": raw_query[:50],
+                "target_pairs": ["EURUSD"],
+                "preferred_horizon": "hours",
+                "risk_constraints": {},
+                "session_preferences": {},
+                "strategy_type_hint": "",
+                "data_sources_needed": ["tavily", "fx_data", "fred_data", "cot_data"],
+                "num_hypotheses_requested": 3,
+            },
+            "validation_error": f"Planner LLM unavailable: {str(exc)[:200]}",
+            "pipeline_stopped": True,
+        }
     plan = ResearchPlan(**parsed)
 
     # Validate plan against demo constraints

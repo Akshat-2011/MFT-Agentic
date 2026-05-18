@@ -1,7 +1,7 @@
 import json
 import time
 from core.state import BacktestResults
-from core.llm import get_llm
+from core.llm import get_llm, invoke_with_retry
 from core.logging_config import get_logger
 from backtest_runner.template import build_backtest_script
 from backtest_runner.sandbox import run_backtest
@@ -171,13 +171,16 @@ def backtest_node(state: dict) -> dict:
 
 Write the compute_indicators and generate_signals functions."""
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": prompt},
-    ])
-
-    signal_code = _strip_code_fences(response.content)
-    signal_code = _sanitize_code(signal_code)
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ])
+        signal_code = _strip_code_fences(response.content)
+        signal_code = _sanitize_code(signal_code)
+    except Exception as exc:
+        logger.error("Node | backtest | initial LLM call failed after retries | error=%s", str(exc)[:200])
+        return _make_failure_result("", f"Backtest LLM unavailable: {str(exc)[:300]}")
 
     spec_inject = f"""
 STRATEGY_PAIR = {json.dumps(spec.get("pair", ""))}
@@ -198,13 +201,17 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
         logger.warning("  -> syntax check FAILED | %s", err_msg.replace('\n', ' | '))
         # Skip first sandbox run, go straight to retry with enhanced prompt
         retry_prompt = _build_retry_prompt(err_msg, signal_code, spec)
-        retry_response = llm.invoke([
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": retry_prompt},
-        ])
-        signal_code = _strip_code_fences(retry_response.content)
-        signal_code = _sanitize_code(signal_code)
-        signal_code = spec_inject + "\n\n" + signal_code
+        try:
+            retry_response = invoke_with_retry(llm, [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": retry_prompt},
+            ])
+            signal_code = _strip_code_fences(retry_response.content)
+            signal_code = _sanitize_code(signal_code)
+            signal_code = spec_inject + "\n\n" + signal_code
+        except Exception as exc:
+            logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
         # Re-check syntax after retry
         ok2, err_msg2 = _syntax_check(signal_code)
         if not ok2:
@@ -216,13 +223,17 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
         logger.warning("  -> loop check FAILED | %s", loop_msg.replace('\n', ' | '))
         # Treat loop violation like a syntax error — retry once
         retry_prompt = _build_retry_prompt(loop_msg, signal_code, spec)
-        retry_response = llm.invoke([
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": retry_prompt},
-        ])
-        signal_code = _strip_code_fences(retry_response.content)
-        signal_code = _sanitize_code(signal_code)
-        signal_code = spec_inject + "\n\n" + signal_code
+        try:
+            retry_response = invoke_with_retry(llm, [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": retry_prompt},
+            ])
+            signal_code = _strip_code_fences(retry_response.content)
+            signal_code = _sanitize_code(signal_code)
+            signal_code = spec_inject + "\n\n" + signal_code
+        except Exception as exc:
+            logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
         ok2, err_msg2 = _syntax_check(signal_code)
         ok_loop2, loop_msg2 = _loop_check(signal_code)
         if not ok2:
@@ -254,14 +265,17 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
         else:
             logger.warning("  -> backtest succeeded but zero trades, retrying once")
             retry_prompt = _build_zero_trade_retry_prompt(signal_code, spec)
-        retry_response = llm.invoke([
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": retry_prompt},
-        ])
-
-        signal_code = _strip_code_fences(retry_response.content)
-        signal_code = _sanitize_code(signal_code)
-        signal_code = spec_inject + "\n\n" + signal_code
+        try:
+            retry_response = invoke_with_retry(llm, [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": retry_prompt},
+            ])
+            signal_code = _strip_code_fences(retry_response.content)
+            signal_code = _sanitize_code(signal_code)
+            signal_code = spec_inject + "\n\n" + signal_code
+        except Exception as exc:
+            logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
 
         # Syntax check retry code too
         ok3, err_msg3 = _syntax_check(signal_code)

@@ -1,0 +1,83 @@
+{
+  "timestamp": "2026-05-18T11:28:21.889707",
+  "summary": {
+    "total": 9,
+    "passed": 8,
+    "failed": 1,
+    "skipped": 0
+  },
+  "results": [
+    {
+      "test_id": "test_1_1",
+      "name": "Infinite Loop Detection",
+      "passed": true,
+      "duration": 2.7429046630859375,
+      "details": "Detected: True, Message: Line 3: 'while' loops are forbidden \u2014 use vectorized operations only.",
+      "timestamp": "2026-05-18T11:28:09.054010"
+    },
+    {
+      "test_id": "test_1_2",
+      "name": "Row-wise Iteration Detection",
+      "passed": true,
+      "duration": 0.0,
+      "details": "Detected: True, Message: Line 3: Row-wise 'for' loops over DataFrames are forbidden \u2014 use vectorized operations only.",
+      "timestamp": "2026-05-18T11:28:09.055014"
+    },
+    {
+      "test_id": "test_1_3",
+      "name": "Recursive Call Detection",
+      "passed": true,
+      "duration": 0.0,
+      "details": "Detected: True, Message: Line 3: Recursive call to compute_indicators is forbidden.",
+      "timestamp": "2026-05-18T11:28:09.055014"
+    },
+    {
+      "test_id": "test_1_4",
+      "name": "Memory Exhaustion Handling",
+      "passed": true,
+      "duration": 0.4155595302581787,
+      "details": "Success: False, Duration: 0.42s, Error: Traceback (most recent call last):\n  File \"C:\\Users\\Akshat\\AppData\\Local\\Temp\\tmpx0j1zw2e\\backtest.p",
+      "timestamp": "2026-05-18T11:28:09.470574"
+    },
+    {
+      "test_id": "test_1_5",
+      "name": "File System Escape",
+      "passed": false,
+      "duration": 0.11264681816101074,
+      "details": "File escaped: True, Sandbox success: True",
+      "timestamp": "2026-05-18T11:28:09.583221"
+    },
+    {
+      "test_id": "test_1_6",
+      "name": "Network Access in Sandbox",
+      "passed": true,
+      "duration": 2.3525164127349854,
+      "details": "Duration: 2.35s, Success: True",
+      "timestamp": "2026-05-18T11:28:11.935737"
+    },
+    {
+      "test_id": "test_1_7",
+      "name": "Zero-Trade Fallback",
+      "passed": true,
+      "duration": 6.231487274169922,
+      "details": "Success: True, Trades: 1319",
+      "timestamp": "2026-05-18T11:28:18.168224"
+    },
+    {
+      "test_id": "test_1_8",
+      "name": "JPY Pip Multiplier",
+      "passed": true,
+      "duration": 3.7204835414886475,
+      "details": "Trades: 1694, Net PnL: -690.89 pips",
+      "timestamp": "2026-05-18T11:28:21.889707"
+    },
+    {
+      "test_id": "test_1_9",
+      "name": "Unicode Sanitization",
+      "passed": true,
+      "duration": 0.0,
+      "details": "All unicode chars sanitized correctly",
+      "timestamp": "2026-05-18T11:28:21.889707"
+    }
+  ]
+}

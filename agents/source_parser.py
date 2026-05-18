@@ -1,7 +1,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from core.llm import get_llm, strip_markdown_fences
+from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
 from core.logging_config import get_logger
 from tools.tavily_search import search_macro_context
 from tools.arxiv_search import search_fx_papers
@@ -28,12 +28,23 @@ Raw data:
 
 Extract relevant facts as JSON."""
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": prompt},
-    ])
-
-    parsed = json.loads(strip_markdown_fences(response.content))
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ])
+        parsed = json.loads(strip_markdown_fences(response.content))
+    except Exception as exc:
+        logger.error("_parse_single | LLM call failed after retries | error=%s", str(exc)[:200])
+        # Graceful fallback: return raw text split into lines
+        parsed = {
+            "source_type": source_type,
+            "relevant_facts": [f"Parsing failed due to LLM error: {str(exc)[:200]}"] + [
+                line.strip()
+                for line in raw_data.split("\n")
+                if line.strip() and not line.strip().startswith("Error fetching")
+            ][:20],
+        }
     parsed["source_type"] = source_type
     return parsed
 

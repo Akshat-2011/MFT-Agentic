@@ -1,8 +1,13 @@
 import os
 import re
+import time
+import random
 from langchain_openai import ChatOpenAI
 from langsmith import traceable
 from core.config import LANGSMITH_TRACING, LANGSMITH_PROJECT
+from core.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 def strip_markdown_fences(text: str) -> str:
@@ -67,3 +72,66 @@ def get_llm(temperature: float = 0.0) -> ChatOpenAI:
         "max_tokens": 4096,
     }
     return ChatOpenAI(**kwargs)
+
+
+# ── Retry logic for transient LLM failures ────────────────────────
+
+_MAX_RETRIES = 3
+_BASE_DELAY = 2.0  # seconds
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    """Determine if an exception is worth retrying."""
+    msg = str(exc).lower()
+    # OpenRouter / provider transient errors
+    if "provider returned error" in msg:
+        return True
+    if "502" in msg or "503" in msg or "504" in msg:
+        return True
+    # HTTP / connection errors
+    if "connection" in msg or "timeout" in msg:
+        return True
+    if "rate limit" in msg or "too many requests" in msg:
+        return True
+    # OpenAI-specific transient codes
+    if hasattr(exc, "code"):
+        code = getattr(exc, "code", None)
+        if code in (502, 503, 504, 429, 529):
+            return True
+    # httpx exceptions
+    if "httpx" in type(exc).__module__.lower():
+        return True
+    return False
+
+
+def invoke_with_retry(llm: ChatOpenAI, messages: list[dict], max_retries: int = _MAX_RETRIES) -> object:
+    """Invoke LLM with exponential-backoff retry on transient errors.
+
+    Args:
+        llm: Configured ChatOpenAI instance.
+        messages: List of {"role": ..., "content": ...} dicts.
+        max_retries: Number of retry attempts (default 3).
+
+    Returns:
+        The LLM response object (same as llm.invoke).
+
+    Raises:
+        The last exception if all retries are exhausted.
+    """
+    last_exc = None
+    for attempt in range(max_retries + 1):
+        try:
+            return llm.invoke(messages)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retries and _is_transient_error(exc):
+                delay = (_BASE_DELAY ** attempt) + random.uniform(0, 1)
+                logger.warning(
+                    "LLM call failed (attempt %d/%d) | retrying in %.1fs | error=%s",
+                    attempt + 1, max_retries + 1, delay, str(exc)[:150]
+                )
+                time.sleep(delay)
+            else:
+                break
+    logger.error("LLM call failed after %d attempts | error=%s", max_retries + 1, str(last_exc)[:200])
+    raise last_exc

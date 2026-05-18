@@ -1,7 +1,7 @@
 import json
 import time
 from core.state import Hypothesis
-from core.llm import get_llm, strip_markdown_fences
+from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
 from core.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -34,12 +34,25 @@ Generate {num_requested} ranked candidate hypotheses as JSON."""
     with open("prompts/research.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
-    response = llm.invoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": prompt},
-    ])
-
-    parsed = json.loads(strip_markdown_fences(response.content))
+    try:
+        response = invoke_with_retry(llm, [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ])
+        parsed = json.loads(strip_markdown_fences(response.content))
+    except Exception as exc:
+        logger.error("Node | research | LLM call failed after retries | error=%s", str(exc)[:200])
+        # Graceful fallback: return a single generic hypothesis
+        fallback = {
+            "title": "Fallback Research Hypothesis",
+            "rationale": f"Research generation failed due to LLM error: {str(exc)[:200]}",
+            "supporting_evidence": ["Generated as fallback due to transient API failure."],
+            "currency_pairs": plan.get("target_pairs", ["EURUSD=X"]),
+            "signal_horizon": plan.get("preferred_horizon", "hours") or "hours",
+            "confidence": 0.3,
+        }
+        logger.info("Node | research | done | fallback due to error | %.2fs", time.time() - t0)
+        return {"candidate_hypotheses": [fallback]}
     hypotheses = []
     for i, h in enumerate(parsed.get("hypotheses", [])):
         # Fill in missing fields with defaults to handle imperfect LLM output

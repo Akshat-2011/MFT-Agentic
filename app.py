@@ -438,8 +438,22 @@ if st.session_state.get("interrupt_type") == "error":
     err = st.session_state.get('pipeline_error', 'Unknown error')
     logger.error("UI showing error: %s", err)
     st.error(f"Pipeline failed: {err}")
-    if st.button("Clear Error & Restart"):
-        logger.info("Clearing error and restarting session")
-        for key in list(st.session_state.keys()):
-            del st.session_state[key]
-        st.rerun()
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Retry Last Query", key="retry_error"):
+            last_query = st.session_state.get("raw_query", "")
+            if last_query:
+                logger.info("Retrying last query after error | query=%s", last_query[:80])
+                st.session_state.pop("interrupt_type", None)
+                st.session_state.pop("pipeline_error", None)
+                st.session_state.pop("last_submitted_query", None)  # Allow re-submission
+                st.rerun()
+            else:
+                st.warning("No previous query to retry. Please enter a new query.")
+    with c2:
+        if st.button("Clear Error & Restart", key="clear_error"):
+            logger.info("Clearing error and restarting session")
+            for key in list(st.session_state.keys()):
+                del st.session_state[key]
+            st.rerun()
