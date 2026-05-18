@@ -225,14 +225,69 @@ if st.session_state.get("interrupt_type") == "gate_2":
     st.subheader("Backtest Results")
     st.json(results)
     
+    def _verdict_color(verdict: str) -> str:
+        v = verdict.upper()
+        if v == "PASS":
+            return "green"
+        if v == "CONDITIONAL":
+            return "orange"
+        return "red"
+
+    def _verdict_icon(verdict: str) -> str:
+        v = verdict.upper()
+        if v == "PASS":
+            return "🟢"
+        if v == "CONDITIONAL":
+            return "🟡"
+        return "🔴"
+
+    def _render_critique(crit: dict, attempt_label: str, current: bool = False):
+        verdict = crit.get("verdict", "UNKNOWN")
+        color = _verdict_color(verdict)
+        icon = _verdict_icon(verdict)
+
+        if current:
+            st.markdown(
+                f"<h4>{icon} {attempt_label} &nbsp;"
+                f"<span style='background:{color}; color:white; padding:2px 8px; border-radius:4px; font-size:0.7em;'>CURRENT ATTEMPT</span></h4>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(f"<h4>{icon} {attempt_label}</h4>", unsafe_allow_html=True)
+
+        reasoning = crit.get("reasoning", "No reasoning provided.")
+        if reasoning:
+            st.markdown(f"**Reasoning:** {reasoning}")
+
+        issues = crit.get("specific_issues", [])
+        if issues:
+            st.markdown("**Issues Found:**")
+            for issue in issues:
+                issue_title = issue.get("issue", "Unknown Issue")
+                desc = issue.get("description", "No description.")
+                st.markdown(f"- **{issue_title}:** {desc}")
+        else:
+            st.markdown("*No specific issues raised.*")
+
     st.subheader("Critic Verdict")
     st.write(f"**Exit Reason:** {exit_reason}")
-    st.json(critique)
-    
+    _render_critique(critique, attempt_label=f"Attempt {len(iteration_history) + 1}", current=True)
+
+    # Raw JSON kept for completeness, collapsed by default
+    with st.expander("Raw Critic JSON", expanded=False):
+        st.json(critique)
+
     if iteration_history:
-        st.subheader("Iteration History")
+        st.subheader("Past Critiques")
         for i, (spec, crit) in enumerate(iteration_history, 1):
-            st.write(f"Attempt {i}: {crit.get('verdict', 'N/A')}")
+            with st.expander(
+                f"{_verdict_icon(crit.get('verdict', 'UNKNOWN'))} Attempt {i}: {crit.get('verdict', 'N/A')}",
+                expanded=False,
+            ):
+                _render_critique(crit, attempt_label=f"Attempt {i}", current=False)
+                if spec:
+                    with st.expander("Strategy Spec at this attempt", expanded=False):
+                        st.json(spec)
     
     notes = st.text_area("Notes", key="gate2_notes")
     c1, c2, c3 = st.columns(3)
