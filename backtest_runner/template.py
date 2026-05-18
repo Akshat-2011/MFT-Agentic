@@ -11,7 +11,7 @@ import yfinance as yf
 
 # --- fetch data ---
 pair_ticker = "{pair}=X"
-df = yf.download(pair_ticker, period="2y", interval="1h", progress=False)
+df = yf.download(pair_ticker, period="2y", interval="1h", progress=False, multi_level_index=False)
 
 # --- data validation ---
 if df is None or df.empty:
@@ -19,13 +19,6 @@ if df is None or df.empty:
 
 if len(df) < 100:
     raise ValueError(f"Only {{len(df)}} rows fetched for {{pair_ticker}}. Need at least 100 bars for backtest.")
-
-# --- column normalization (handles both MultiIndex and flat columns) ---
-if isinstance(df.columns, pd.MultiIndex):
-    # yfinance 1.3.0+ returns MultiIndex like ("EURUSD=X", "Close") for single ticker
-    df.columns = [col[1] if isinstance(col, tuple) and len(col) > 1 else col for col in df.columns]
-else:
-    df.columns = [c if isinstance(c, str) else str(c) for c in df.columns]
 
 # Ensure required columns exist
 required_cols = ["Open", "High", "Low", "Close"]
