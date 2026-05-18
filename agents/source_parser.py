@@ -16,7 +16,7 @@ def _parse_single(theme: str, source_type: str, raw_data: str) -> dict:
     """Parse a single source using a lightweight LLM call."""
     llm = get_llm(temperature=0.0)
 
-    with open("prompts/source_parser.txt") as f:
+    with open("prompts/source_parser.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     prompt = f"""Research theme: {theme}

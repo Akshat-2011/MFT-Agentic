@@ -22,7 +22,7 @@ def strategy_card_node(state: dict) -> dict:
         issues = ", ".join(iss["issue"] for iss in c.get("specific_issues", []))
         iteration_history += f"Attempt {i}: {c['verdict']} — {issues or 'No issues'}\n"
 
-    with open("prompts/strategy_card.txt") as f:
+    with open("prompts/strategy_card.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     prompt = f"""Hypothesis:

@@ -25,7 +25,7 @@ def risk_critic_node(state: dict) -> dict:
     if state.get("critique_history"):
         prev_critiques = json.dumps(state["critique_history"], indent=2)
 
-    with open("prompts/risk_critic.txt") as f:
+    with open("prompts/risk_critic.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     prompt = f"""Strategy Specification:

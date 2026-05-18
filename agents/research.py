@@ -31,7 +31,7 @@ Parsed data sources:
 
 Generate {num_requested} ranked candidate hypotheses as JSON."""
 
-    with open("prompts/research.txt") as f:
+    with open("prompts/research.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     response = llm.invoke([

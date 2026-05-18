@@ -135,7 +135,7 @@ def backtest_node(state: dict) -> dict:
 
     llm = get_llm(temperature=0.0)
 
-    with open("prompts/backtest.txt") as f:
+    with open("prompts/backtest.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     prompt = f"""Strategy specification:

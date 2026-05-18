@@ -13,7 +13,7 @@ def planner_node(state: dict) -> dict:
     t0 = time.time()
     llm = get_llm(temperature=0.0)
 
-    with open("prompts/planner.txt") as f:
+    with open("prompts/planner.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     response = llm.invoke([

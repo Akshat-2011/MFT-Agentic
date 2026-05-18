@@ -140,7 +140,7 @@ Critique History:
 
 Generate the strategy specification JSON."""
 
-    with open("prompts/strategy_designer.txt") as f:
+    with open("prompts/strategy_designer.txt", encoding="utf-8") as f:
         system_prompt = f.read()
 
     response = llm.invoke([
