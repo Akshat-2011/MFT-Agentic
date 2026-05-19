@@ -111,6 +111,7 @@ class StrategyState(TypedDict):
     critique_history: list[dict]
     current_strategy_spec: dict
     current_backtest_results: dict
+    backtest_results_versions: list[dict]
     backtest_code: str
     backtest_error: str
     loop_exit_reason: str

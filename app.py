@@ -326,20 +326,13 @@ if st.session_state.get("interrupt_type") == "gate_1":
 # --- Human Gate #2 (per pipeline) ---
 if st.session_state.get("interrupt_type") == "gate_2":
     interrupt_data = st.session_state.interrupt_data
-    
-    st.header("Human Gate #2 — Strategy Approval")
-    strategy = interrupt_data["strategy"]
-    results = interrupt_data["results"]
-    critique = interrupt_data["critique"]
+
+    st.header("Human Gate #2 — Select Strategy Version")
     exit_reason = interrupt_data["exit_reason"]
-    iteration_history = interrupt_data.get("iteration_history", [])
-    
-    st.subheader("Strategy Spec")
-    st.json(strategy)
-    
-    st.subheader("Backtest Results")
-    st.json(results)
-    
+    attempts = interrupt_data.get("attempts", [])
+
+    st.write(f"**Exit Reason:** {exit_reason}")
+
     def _verdict_color(verdict: str) -> str:
         v = verdict.upper()
         if v == "PASS":
@@ -384,32 +377,52 @@ if st.session_state.get("interrupt_type") == "gate_2":
         else:
             st.markdown("*No specific issues raised.*")
 
-    st.subheader("Critic Verdict")
-    st.write(f"**Exit Reason:** {exit_reason}")
-    _render_critique(critique, attempt_label=f"Attempt {len(iteration_history) + 1}", current=True)
+    if not attempts:
+        st.error("No attempts available.")
+        selected_idx = 0
+    else:
+        options = []
+        for att in attempts:
+            attempt_num = att["attempt"]
+            crit = att["critique"]
+            res = att["results"]
+            verdict = crit.get("verdict", "UNKNOWN")
+            icon = _verdict_icon(verdict)
+            sharpe = res.get("sharpe_ratio", 0)
+            trades = res.get("total_trades", 0)
+            net = res.get("net_pnl_pips_after_costs", 0)
+            label = (
+                f"{icon} Attempt {attempt_num} — {verdict} | "
+                f"Sharpe: {sharpe:.2f} | Trades: {trades} | Net: {net:+.1f} pips"
+            )
+            options.append(label)
 
-    # Raw JSON kept for completeness, collapsed by default
-    with st.expander("Raw Critic JSON", expanded=False):
-        st.json(critique)
+        selected_idx = st.radio(
+            "Select a version to approve:",
+            range(len(options)),
+            format_func=lambda i: options[i],
+        )
+        selected_attempt = attempts[selected_idx]
 
-    if iteration_history:
-        st.subheader("Past Critiques")
-        for i, (spec, crit) in enumerate(iteration_history, 1):
-            with st.expander(
-                f"{_verdict_icon(crit.get('verdict', 'UNKNOWN'))} Attempt {i}: {crit.get('verdict', 'N/A')}",
-                expanded=False,
-            ):
-                _render_critique(crit, attempt_label=f"Attempt {i}", current=False)
-                if spec:
-                    with st.expander("Strategy Spec at this attempt", expanded=False):
-                        st.json(spec)
-    
+        with st.expander("Strategy Spec", expanded=True):
+            st.json(selected_attempt["spec"])
+
+        with st.expander("Backtest Results", expanded=False):
+            st.json(selected_attempt["results"])
+
+        with st.expander("Risk Critic Critique", expanded=False):
+            _render_critique(
+                selected_attempt["critique"],
+                attempt_label=f"Attempt {selected_attempt['attempt']}",
+                current=False,
+            )
+
     notes = st.text_area("Notes", key="gate2_notes")
     c1, c2, c3 = st.columns(3)
     with c1:
-        if st.button("Approve for Paper Trading"):
-            logger.info("Gate #2 | Approve")
-            decision = {"action": "approve", "notes": notes}
+        if st.button("Approve Selected Version"):
+            logger.info("Gate #2 | Approve version index=%d", selected_idx)
+            decision = {"action": "approve", "notes": notes, "selected_version_index": selected_idx}
             _resume_and_check_interrupts(decision)
     with c2:
         if st.button("Request Modifications"):

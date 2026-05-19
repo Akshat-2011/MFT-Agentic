@@ -182,7 +182,7 @@ Write the compute_indicators and generate_signals functions."""
         signal_code = _sanitize_code(signal_code)
     except Exception as exc:
         logger.error("Node | backtest | initial LLM call failed after retries | error=%s", str(exc)[:200])
-        return _make_failure_result("", f"Backtest LLM unavailable: {str(exc)[:300]}")
+        return _make_failure_result("", f"Backtest LLM unavailable: {str(exc)[:300]}", state.get("backtest_results_versions", []))
 
     spec_inject = f"""
 STRATEGY_PAIR = {json.dumps(spec.get("pair", ""))}
@@ -213,12 +213,12 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             signal_code = spec_inject + "\n\n" + signal_code
         except Exception as exc:
             logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
-            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}", state.get("backtest_results_versions", []))
         # Re-check syntax after retry
         ok2, err_msg2 = _syntax_check(signal_code)
         if not ok2:
             logger.error("  -> retry syntax check also FAILED | %s", err_msg2.replace('\n', ' | '))
-            return _make_failure_result(signal_code, err_msg2)
+            return _make_failure_result(signal_code, err_msg2, state.get("backtest_results_versions", []))
 
     ok_loop, loop_msg = _loop_check(signal_code)
     if not ok_loop:
@@ -235,15 +235,15 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             signal_code = spec_inject + "\n\n" + signal_code
         except Exception as exc:
             logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
-            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}", state.get("backtest_results_versions", []))
         ok2, err_msg2 = _syntax_check(signal_code)
         ok_loop2, loop_msg2 = _loop_check(signal_code)
         if not ok2:
             logger.error("  -> retry syntax check FAILED | %s", err_msg2.replace('\n', ' | '))
-            return _make_failure_result(signal_code, err_msg2)
+            return _make_failure_result(signal_code, err_msg2, state.get("backtest_results_versions", []))
         if not ok_loop2:
             logger.error("  -> retry loop check FAILED | %s", loop_msg2.replace('\n', ' | '))
-            return _make_failure_result(signal_code, loop_msg2)
+            return _make_failure_result(signal_code, loop_msg2, state.get("backtest_results_versions", []))
 
     full_script = build_backtest_script(signal_code, pair_clean)
     result = run_backtest(full_script)
@@ -277,18 +277,18 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
             signal_code = spec_inject + "\n\n" + signal_code
         except Exception as exc:
             logger.error("  -> retry LLM call failed after retries | error=%s", str(exc)[:200])
-            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}")
+            return _make_failure_result(signal_code, f"Retry LLM unavailable: {str(exc)[:300]}", state.get("backtest_results_versions", []))
 
         # Syntax check retry code too
         ok3, err_msg3 = _syntax_check(signal_code)
         if not ok3:
             logger.error("  -> retry syntax check FAILED | %s", err_msg3.replace('\n', ' | '))
-            return _make_failure_result(signal_code, err_msg3)
+            return _make_failure_result(signal_code, err_msg3, state.get("backtest_results_versions", []))
 
         ok_loop3, loop_msg3 = _loop_check(signal_code)
         if not ok_loop3:
             logger.error("  -> retry loop check FAILED | %s", loop_msg3.replace('\n', ' | '))
-            return _make_failure_result(signal_code, loop_msg3)
+            return _make_failure_result(signal_code, loop_msg3, state.get("backtest_results_versions", []))
 
         full_script = build_backtest_script(signal_code, pair_clean)
         result = run_backtest(full_script)
@@ -310,27 +310,34 @@ TRADING_HOURS_UTC = {json.dumps(spec.get("trading_hours_utc", []))}
                     res.get("max_drawdown_pct", 0),
                     res.get("total_trades", 0),
                     time.time() - t0)
+        versions = list(state.get("backtest_results_versions", []))
+        versions.append(res)
         return {
             "current_backtest_results": res,
+            "backtest_results_versions": versions,
             "backtest_code": signal_code,
             "backtest_error": "",
         }
     else:
         logger.error("Node | backtest | persistent failure | error=%s", result["error"][:200])
-        return _make_failure_result(signal_code, result["error"])
+        return _make_failure_result(signal_code, result["error"], state.get("backtest_results_versions", []))
 
 
-def _make_failure_result(signal_code: str, error: str) -> dict:
+def _make_failure_result(signal_code: str, error: str, previous_versions: list | None = None) -> dict:
     """Return a standardized failure result dict."""
+    empty_results = {
+        "sharpe_ratio": 0, "max_drawdown_pct": 0,
+        "win_rate": 0, "profit_factor": 0, "total_trades": 0,
+        "avg_hold_hours": 0, "gross_pnl_pips": 0,
+        "net_pnl_pips_after_costs": 0, "by_session": {},
+        "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
+        "equity_curve_data": [],
+    }
+    versions = list(previous_versions) if previous_versions else []
+    versions.append(empty_results)
     return {
-        "current_backtest_results": {
-            "sharpe_ratio": 0, "max_drawdown_pct": 0,
-            "win_rate": 0, "profit_factor": 0, "total_trades": 0,
-            "avg_hold_hours": 0, "gross_pnl_pips": 0,
-            "net_pnl_pips_after_costs": 0, "by_session": {},
-            "in_sample_sharpe": 0, "out_of_sample_sharpe": 0,
-            "equity_curve_data": [],
-        },
+        "current_backtest_results": empty_results,
+        "backtest_results_versions": versions,
         "backtest_code": signal_code,
         "backtest_error": error[:1000],
     }

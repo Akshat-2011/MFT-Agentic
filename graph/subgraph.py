@@ -12,6 +12,7 @@ class PipelineState(TypedDict):
     critique_history: list[dict]
     current_strategy_spec: dict
     current_backtest_results: dict
+    backtest_results_versions: list[dict]
     backtest_code: str
     backtest_error: str
     loop_exit_reason: str
@@ -64,22 +65,38 @@ def human_gate_2(state: PipelineState):
         else:
             exit_reason = "fail"
 
+    attempts = []
+    for i, (spec, crit, res) in enumerate(zip(
+        state["strategy_versions"],
+        state["critique_history"],
+        state.get("backtest_results_versions", [])
+    ), 1):
+        attempts.append({
+            "attempt": i,
+            "spec": spec,
+            "critique": crit,
+            "results": res,
+        })
+
     decision = interrupt({
         "type": "gate_2",
-        "strategy": state["current_strategy_spec"],
-        "results": state["current_backtest_results"],
-        "critique": critique,
         "exit_reason": exit_reason,
-        "iteration_history": list(zip(
-            state["strategy_versions"],
-            state["critique_history"]
-        )),
+        "attempts": attempts,
     })
-    return {
+
+    result = {
         "human_decision_gate2": decision["action"],
         "human_notes_gate2": decision.get("notes", ""),
         "loop_exit_reason": exit_reason,
     }
+
+    selected_idx = decision.get("selected_version_index")
+    if selected_idx is not None and decision["action"] == "approve":
+        if 0 <= selected_idx < len(state["strategy_versions"]):
+            result["current_strategy_spec"] = state["strategy_versions"][selected_idx]
+            result["current_backtest_results"] = state["backtest_results_versions"][selected_idx]
+
+    return result
 
 
 # ── Graph builder ─────────────────────────────────────────────────

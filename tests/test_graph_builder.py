@@ -42,7 +42,7 @@ class TestRouteAfterGate1:
             "raw_query": "new",
             "research_plan": None,
         }
-        assert route_after_gate1(state) == "research"
+        assert route_after_gate1(state) == "planner"
 
 
 class TestShouldContinueAfterCritic:
@@ -128,6 +128,8 @@ class TestPreparePipelineData:
         assert out["strategy_versions"] == []
         assert out["critique_history"] == []
         assert out["current_strategy_spec"] == {}
+        assert out["current_backtest_results"] == {}
+        assert out["backtest_results_versions"] == []
         assert out["backtest_code"] == ""
         assert out["backtest_error"] == ""
         assert out["loop_exit_reason"] == ""
@@ -237,6 +239,61 @@ class TestHumanGate2:
         out = human_gate_2(state)
         assert out["loop_exit_reason"] == "fail"
         assert out["human_notes_gate2"] == "notes"
+
+    @patch("graph.builder.interrupt")
+    def test_approve_with_selected_version_index(self, mock_interrupt):
+        mock_interrupt.return_value = {"action": "approve", "notes": "", "selected_version_index": 0}
+        state = {
+            "critique_history": [
+                {"verdict": "PASS", "specific_issues": []},
+                {"verdict": "FAIL", "specific_issues": [{"issue": "x"}]},
+            ],
+            "attempt": 2,
+            "strategy_versions": [{"pair": "EURUSD", "ver": 1}, {"pair": "GBPUSD", "ver": 2}],
+            "backtest_results_versions": [
+                {"sharpe_ratio": 5.0}, {"sharpe_ratio": 1.0}
+            ],
+            "current_strategy_spec": {"pair": "GBPUSD", "ver": 2},
+            "current_backtest_results": {"sharpe_ratio": 1.0},
+        }
+        out = human_gate_2(state)
+        assert out["loop_exit_reason"] == "fail"
+        assert out["human_decision_gate2"] == "approve"
+        # Should override current with selected version
+        assert out["current_strategy_spec"] == {"pair": "EURUSD", "ver": 1}
+        assert out["current_backtest_results"] == {"sharpe_ratio": 5.0}
+
+    @patch("graph.builder.interrupt")
+    def test_approve_selected_index_out_of_range(self, mock_interrupt):
+        mock_interrupt.return_value = {"action": "approve", "notes": "", "selected_version_index": 99}
+        state = {
+            "critique_history": [{"verdict": "PASS", "specific_issues": []}],
+            "attempt": 1,
+            "strategy_versions": [{"pair": "EURUSD"}],
+            "backtest_results_versions": [{"sharpe_ratio": 5.0}],
+            "current_strategy_spec": {"pair": "EURUSD"},
+            "current_backtest_results": {"sharpe_ratio": 5.0},
+        }
+        out = human_gate_2(state)
+        # Out-of-range index should be ignored; result dict should NOT override current
+        assert "current_strategy_spec" not in out
+        assert "current_backtest_results" not in out
+
+    @patch("graph.builder.interrupt")
+    def test_modify_ignores_selected_index(self, mock_interrupt):
+        mock_interrupt.return_value = {"action": "modify", "notes": "fix it", "selected_version_index": 0}
+        state = {
+            "critique_history": [{"verdict": "FAIL", "specific_issues": [{"issue": "x"}]}],
+            "attempt": 1,
+            "strategy_versions": [{"pair": "EURUSD"}],
+            "backtest_results_versions": [{"sharpe_ratio": 5.0}],
+            "current_strategy_spec": {"pair": "EURUSD"},
+            "current_backtest_results": {"sharpe_ratio": 5.0},
+        }
+        out = human_gate_2(state)
+        # Modify should NOT override current spec
+        assert "current_strategy_spec" not in out
+        assert "current_backtest_results" not in out
 
 
 # ── Finalize node ─────────────────────────────────────────────────

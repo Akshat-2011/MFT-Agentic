@@ -113,6 +113,7 @@ def strategy_designer_node(state: dict) -> dict:
     llm = get_llm(temperature=0.1)
     hypothesis = state["hypothesis"]
     notes = state.get("human_notes_gate1", "")
+    gate2_notes = state.get("human_notes_gate2", "")
     critique_history = state.get("critique_history", [])
     critique_ctx = build_critique_context(critique_history)
     retry_ctx = build_detailed_retry_context(critique_history)
@@ -138,7 +139,9 @@ Error: {state['backtest_error'][:500]}
 
 CRITICAL CONSTRAINT: The signal_type in your output MUST be '{hyp_signal_type}' to match the approved hypothesis. Do NOT change it.
 
-Portfolio Manager Notes: {notes or 'None'}
+Portfolio Manager Notes (Gate 1): {notes or 'None'}
+
+HUMAN MODIFICATION REQUEST (Gate 2 — PRIORITY): {gate2_notes or 'None'}
 
 Attempt: {attempt} of 3
 

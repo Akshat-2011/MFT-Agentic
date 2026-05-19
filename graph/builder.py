@@ -29,8 +29,8 @@ def route_after_gate1(state: StrategyState):
     # Redirect: raw_query was changed by rejection
     plan = state.get("research_plan") or {}
     if state.get("raw_query") != plan.get("theme", ""):
-        logger.info("Router | Gate1 -> research (redirect)")
-        return "research"
+        logger.info("Router | Gate1 -> planner (redirect)")
+        return "planner"
     logger.info("Router | Gate1 -> END (default)")
     return END
 
@@ -132,6 +132,7 @@ def prepare_pipeline_data(state: StrategyState):
         "critique_history": [],
         "current_strategy_spec": {},
         "current_backtest_results": {},
+        "backtest_results_versions": [],
         "backtest_code": "",
         "backtest_error": "",
         "loop_exit_reason": "",
@@ -163,23 +164,40 @@ def human_gate_2(state: StrategyState):
     logger.info("Node | human_gate_2 | verdict=%s attempt=%d exit_reason=%s",
                 verdict, attempt, exit_reason)
 
+    attempts = []
+    for i, (spec, crit, res) in enumerate(zip(
+        state["strategy_versions"],
+        state["critique_history"],
+        state.get("backtest_results_versions", [])
+    ), 1):
+        attempts.append({
+            "attempt": i,
+            "spec": spec,
+            "critique": crit,
+            "results": res,
+        })
+
     decision = interrupt({
         "type": "gate_2",
-        "strategy": state["current_strategy_spec"],
-        "results": state["current_backtest_results"],
-        "critique": critique,
         "exit_reason": exit_reason,
-        "iteration_history": list(zip(
-            state["strategy_versions"],
-            state["critique_history"]
-        )),
+        "attempts": attempts,
     })
     logger.info("Node | human_gate_2 | user action=%s", decision.get("action", "N/A"))
-    return {
+
+    result = {
         "human_decision_gate2": decision["action"],
         "human_notes_gate2": decision.get("notes", ""),
         "loop_exit_reason": exit_reason,
     }
+
+    selected_idx = decision.get("selected_version_index")
+    if selected_idx is not None and decision["action"] == "approve":
+        if 0 <= selected_idx < len(state["strategy_versions"]):
+            result["current_strategy_spec"] = state["strategy_versions"][selected_idx]
+            result["current_backtest_results"] = state["backtest_results_versions"][selected_idx]
+            logger.info("Node | human_gate_2 | approved version index=%d", selected_idx)
+
+    return result
 
 
 def finalize(state: StrategyState):
@@ -231,7 +249,7 @@ def build_graph():
     builder.add_edge("research", "hypothesis_validator")
     builder.add_edge("hypothesis_validator", "human_gate_1")
     builder.add_conditional_edges("human_gate_1", route_after_gate1, {
-        "research": "research",
+        "planner": "planner",
         "prepare_pipeline_data": "prepare_pipeline_data",
         END: END,
     })
