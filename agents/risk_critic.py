@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from core.state import Critique
 from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
@@ -6,6 +7,43 @@ from langsmith import traceable
 from core.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+
+def _load_risk_critic_config():
+    """Load risk critic threshold profile from config/risk_critic.yaml."""
+    mode = os.environ.get("RISK_CRITIC_MODE", "strict").lower()
+    config_path = "config/risk_critic.yaml"
+
+    # Inline strict defaults as fallback
+    strict_defaults = {
+        "spread_cost_pct": 30,
+        "overfit_ratio": 2.0,
+        "min_trades": 20,
+        "max_drawdown_pct": 20,
+        "min_sharpe": 0.3,
+        "min_profit_factor": 0.9,
+    }
+
+    try:
+        import yaml
+        with open(config_path, encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+        profiles = config.get("profiles", {})
+        profile = profiles.get(mode, profiles.get("strict", {}))
+        if not profile:
+            logger.warning("Risk critic profile '%s' not found, falling back to strict defaults", mode)
+            profile = strict_defaults
+        else:
+            logger.info("Risk critic mode=%s loaded from %s", mode, config_path)
+    except Exception as exc:
+        logger.warning("Failed to load risk critic config: %s. Using strict defaults.", str(exc)[:200])
+        profile = strict_defaults
+
+    return profile
+
+
+RISK_CRITIC_PROFILE = _load_risk_critic_config()
+
 
 @traceable(run_type="llm", name="risk_critic")
 def risk_critic_node(state: dict) -> dict:
@@ -26,7 +64,7 @@ def risk_critic_node(state: dict) -> dict:
         prev_critiques = json.dumps(state["critique_history"], indent=2)
 
     with open("prompts/risk_critic.txt", encoding="utf-8") as f:
-        system_prompt = f.read()
+        system_prompt = f.read().format(**RISK_CRITIC_PROFILE)
 
     prompt = f"""Strategy Specification:
 {json.dumps(spec, indent=2)}
