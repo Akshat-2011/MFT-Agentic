@@ -23,14 +23,14 @@ class TestRouteAfterGate1:
         }
         assert route_after_gate1(state) == "prepare_pipeline_data"
 
-    def test_raw_query_changed_returns_research(self):
+    def test_raw_query_changed_returns_planner(self):
         state = {
             "pipeline_stopped": False,
             "approved_hypothesis_indices": [],
             "raw_query": "new direction",
             "research_plan": {"theme": "original theme"},
         }
-        assert route_after_gate1(state) == "research"
+        assert route_after_gate1(state) == "planner"
 
     def test_default_case_returns_end(self):
         state = {

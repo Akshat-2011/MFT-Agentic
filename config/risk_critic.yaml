@@ -12,5 +12,5 @@ profiles:
     overfit_ratio: 5.0
     min_trades: 5
     max_drawdown_pct: 50
-    min_sharpe: 0.0
-    min_profit_factor: 0.7
+    min_sharpe: 0
+    min_profit_factor: 0

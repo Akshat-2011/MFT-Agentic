@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from core.llm import get_llm, strip_markdown_fences, invoke_with_retry
 from core.logging_config import get_logger
 from tools.tavily_search import search_macro_context
-from tools.arxiv_search import search_fx_papers
 from tools.fx_data import get_recent_fx_summary, get_vix_summary
 from tools.fred_data import get_macro_summary_for_currencies
 from tools.cot_data import get_cot_for_currencies
@@ -79,10 +78,6 @@ def source_parser_node(state: dict) -> dict:
         query = queries[0] if queries else theme
         tool_calls["tavily"] = lambda q=query: search_macro_context(q)
 
-    if "arxiv" in sources_needed:
-        queries = data_request.get("arxiv_queries", [theme])
-        query = queries[0] if queries else theme
-        tool_calls["arxiv"] = lambda q=query: search_fx_papers(q)
 
     # Step 1: Fetch raw data in parallel
     raw_results = {}

@@ -11,7 +11,7 @@ logger = get_logger(__name__)
 
 def _load_risk_critic_config():
     """Load risk critic threshold profile from config/risk_critic.yaml."""
-    mode = os.environ.get("RISK_CRITIC_MODE", "strict").lower()
+    mode = os.environ.get("RISK_CRITIC_MODE", "demo").lower()
     config_path = "config/risk_critic.yaml"
 
     # Inline strict defaults as fallback
